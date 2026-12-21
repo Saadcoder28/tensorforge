@@ -1,47 +1,253 @@
 # TensorForge
 
-A transformer inference engine written from the kernels up in C++20, with CUDA kernels and an
-adaptive scheduler to come. The math, the tokenizer and the file readers are implemented here. No
-inference engine, BLAS or tensor library is linked.
+[![CI](https://github.com/saadcoder28/tensorforge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/saadcoder28/tensorforge/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)
+![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-lightgrey.svg)
 
-**Status: early.** A CPU reference path loads pretrained weights and generates text. Its results
-match Hugging Face Transformers, so it can serve as the oracle for the GPU kernels.
+TensorForge is a transformer inference engine written from the kernels up in C++20. It loads
+pretrained Llama-architecture weights and generates text using its own kernels, KV cache, tokenizer
+and file readers. It links no inference engine, BLAS or tensor library.
 
-| Area | State |
-|---|---|
-| CPU kernels, KV cache, sampling, generation | Working and tested |
-| Hugging Face weights and tokenizer (Llama architecture, byte-level BPE) | Working and tested |
-| CUDA and Triton kernels | Planned |
-| Joint choice of batch size and kernels from measured latency | Planned research |
-| Batching, scheduler, server, Python bindings, quantization | Planned |
+The project is building toward GPU serving in which the scheduler chooses the batch and the kernels
+together, from measured latency. Today it runs on the CPU. That path matches Hugging Face
+Transformers and will be the reference that the CUDA kernels are tested against.
+
+> **Status: early development.** The CPU path works and is tested. There is no GPU code, batching or
+> server yet. See [Project status](#project-status).
+
+**Contents:**
+[Status](#project-status) ·
+[Quick start](#quick-start) ·
+[Command line](#command-line) ·
+[C++ API](#c-api) ·
+[Models](#supported-models) ·
+[Architecture](#architecture) ·
+[Correctness](#correctness) ·
+[Performance](#performance) ·
+[Research](#research-direction) ·
+[Roadmap](#roadmap) ·
+[Development](#development)
+
+## Project status
+
+| Area | State | Details |
+|---|---|---|
+| CPU kernels | Tested | Tiled SIMD linear layers, softmax, RMSNorm, RoPE, grouped-query attention, gated SiLU |
+| Model execution | Tested | Llama forward pass, KV cache with truncation, whole or chunked prefill |
+| Generation | Tested | Greedy, temperature, top-k and top-p sampling, reproducible seeds, streaming, cancellation |
+| Checkpoint loading | Tested | Memory-mapped safetensors in F32, F16 and BF16 |
+| Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
+| Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
+| Scheduler and workload simulator | Next | Can be developed and tested without a GPU |
+| CUDA and Triton kernels | Planned | Includes tiled, FlashAttention-style attention |
+| Batching, paged KV cache, server, Python bindings | Planned | One sequence runs at a time today |
+| Joint batch and kernel selection | Planned research | See [Research direction](#research-direction) |
+
+"Tested" means covered by the automated suite that CI runs on Linux and macOS.
 
 ## Quick start
 
-Needs CMake 3.24, Ninja and a C++20 compiler (GCC 13, or a recent Clang or Xcode). GoogleTest is
-downloaded if it is not installed.
+### Requirements
+
+- Linux or macOS on a little-endian 64-bit machine
+- CMake 3.24 or newer, and Ninja
+- A C++20 compiler. CI uses GCC 13, Clang 18 and Apple Clang.
+- About 270 MB of disk space for the example model
+
+GoogleTest is downloaded at configure time if it is not installed. Python is needed only to
+regenerate reference data.
 
 ```bash
-brew install cmake ninja googletest                                   # macOS
-sudo apt install cmake ninja-build g++ libgtest-dev                   # Ubuntu 24.04
+brew install cmake ninja googletest                    # macOS, with the Xcode command line tools
+sudo apt install cmake ninja-build g++ libgtest-dev    # Ubuntu 24.04
+```
 
+### Build and test
+
+```bash
+git clone https://github.com/saadcoder28/tensorforge.git
+cd tensorforge
 cmake --preset release -G Ninja
 cmake --build --preset release
 ctest --preset release
-
-tools/fetch_model.sh                                                  # about 270 MB
-build/release/tensorforge-generate --model models/SmolLM2-135M-Instruct \
-  --chat --prompt "What is gravity?"
 ```
 
-`--help` lists the sampling options. `--profile` prints the time spent in each operation.
+### Generate text
 
-## How correctness is checked
+The script downloads a pinned revision of
+[SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) and verifies its
+SHA-256 checksums.
 
-- Each kernel is compared with the PyTorch or Transformers version of the same operation.
-- A tiny Llama model with random weights is compared end to end: logits, greedy tokens, and the same
-  sequence fed through the KV cache in different chunk sizes. The fixtures are committed, so this
-  needs neither Python nor a download.
-- The real checkpoint is compared on request, because its files are too large to commit:
+```bash
+tools/fetch_model.sh
+build/release/tensorforge-generate --model models/SmolLM2-135M-Instruct \
+  --chat --prompt "What is gravity?" --max-new-tokens 64 --profile
+```
+
+Output on a 4-thread cloud VM:
+
+```text
+Gravity is a fundamental force of nature that attracts objects with mass towards each other. It is a
+result of the interaction between mass, energy, and space itself. [...]
+
+prompt 34 tokens, generated 64 tokens, finish max_new_tokens, 4 threads
+time to first token 79.9 ms, decode 46.5 tokens/s
+  embed           0.1 ms
+  linear       1247.6 ms
+  rms_norm        2.8 ms
+  rope            1.2 ms
+  attention     108.6 ms
+  gated_silu     16.0 ms
+  add             1.5 ms
+```
+
+Generated text goes to stdout and statistics go to stderr, so the output can be piped.
+
+## Command line
+
+`tensorforge-generate --model DIR --prompt TEXT [options]`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--model DIR` | required | Directory with `config.json`, `tokenizer.json` and `model.safetensors` |
+| `--prompt TEXT` | required | Prompt text. Control tokens in it are treated as plain text. |
+| `--chat` | off | Wrap the prompt in the ChatML format used by SmolLM2-Instruct |
+| `--system TEXT` | SmolLM2's own | System message for `--chat` |
+| `--max-new-tokens N` | 128 | Upper limit on generated tokens |
+| `--temperature T` | 0 | 0 always picks the most likely token |
+| `--top-k K` | 0 | Sample from the K most likely tokens. 0 turns it off. |
+| `--top-p P` | 1 | Sample from the smallest set with probability P. 1 turns it off. |
+| `--seed S` | 0 | Random seed for sampling |
+| `--prefill-chunk N` | 0 | Prompt tokens per forward pass. 0 runs the whole prompt at once. |
+| `--threads N` | 0 | Thread count. 0 uses every hardware thread. |
+| `--ignore-eos` | off | Continue after an end-of-sequence token |
+| `--profile` | off | Print the time spent in each operation |
+| `--help` | | Print usage |
+
+## C++ API
+
+The engine is a static library. A project that contains TensorForge as a subdirectory can link it:
+
+```cmake
+set(CMAKE_CXX_STANDARD 20)  # The public headers need C++20.
+add_subdirectory(tensorforge)
+target_link_libraries(app PRIVATE tensorforge)
+```
+
+```cpp
+#include <filesystem>
+#include <iostream>
+
+#include "tensorforge/cpu/cpu_backend.h"
+#include "tensorforge/generator.h"
+#include "tensorforge/llama.h"
+#include "tensorforge/tokenizer.h"
+
+int main() {
+  using namespace tensorforge;
+  const std::filesystem::path directory = "models/SmolLM2-135M-Instruct";
+
+  cpu::CpuBackend backend;  // One thread per hardware thread.
+  const Tokenizer tokenizer(directory / "tokenizer.json");
+  const LlamaModel model = LlamaModel::load(directory, backend);
+
+  GenerationOptions options;
+  options.max_new_tokens = 64;
+  options.sampling = {.temperature = 0.7f, .top_p = 0.9f, .seed = 42};
+
+  StreamDecoder decoder(tokenizer);  // Never emits part of a UTF-8 character.
+  const auto prompt = tokenizer.encode("The capital of France is", ControlTokens::kAsText);
+  generate(model, prompt, options, [&](TokenId token) {
+    std::cout << decoder.push(token) << std::flush;
+    return true;  // Return false to cancel.
+  });
+  std::cout << decoder.finish() << "\n";
+}
+```
+
+`Backend::set_observer` reports the operation, kernel variant, sizes and duration of every kernel
+call. `Backend::select_variant` switches kernels at run time. Bad input, malformed files and
+unsupported models throw `tensorforge::Error`.
+
+The API is unstable until the first tagged release.
+
+## Supported models
+
+SmolLM2-135M-Instruct is the only pretrained checkpoint verified so far. Others should load if they
+meet these conditions:
+
+| Part | Requirement |
+|---|---|
+| Architecture | `model_type: llama` with SiLU, and no attention or MLP biases |
+| Attention | Multi-head, grouped-query or multi-query |
+| Position encoding | RoPE without scaling |
+| Weights | One `model.safetensors` file in F32, F16 or BF16, widened to F32 when loaded |
+| Tokenizer | Byte-level BPE with the GPT-2 split pattern, optionally splitting digits |
+
+A config or tokenizer that needs an unimplemented feature is rejected with an error, because ignoring
+the feature would produce plausible but wrong text.
+
+## Architecture
+
+```mermaid
+flowchart TD
+  CLI["tensorforge-generate"] --> GEN["generate(): prefill and decode loop"]
+  CLI --> TOK["Tokenizer, StreamDecoder"]
+  GEN --> SAM["Sampler"]
+  GEN --> MODEL["LlamaModel: order of operations"]
+  MODEL --> KV["KvCache"]
+  MODEL --> BE["Backend: shape checks, kernel selection, timing"]
+  BE --> CPU["CpuBackend, ThreadPool, CPU kernels"]
+  BE -.-> CUDA["CUDA backend (planned)"]
+```
+
+The main design choices are:
+
+- **The device boundary sits at transformer-sized operations.** The model calls operations such as
+  `linear` and `attention`, and each backend implements them. A CUDA backend can use a fused, tiled
+  attention kernel without changing the model code.
+  [ADR 0001](docs/adr/0001-backend-boundary.md) records the alternatives.
+- **Prefill, chunked prefill and decoding are one function.** `LlamaModel::forward` takes any number
+  of tokens and a cache.
+- **Keys and values are written directly into the cache.** There is no append copy. The cache length
+  advances only after the last layer, so a failed pass leaves the earlier state intact.
+- **Weights are reused while they are in cache.** The linear kernel works on 256 KB tiles of weights
+  and handles four weight rows at a time with 16-lane vectors.
+- **Files are untrusted input.** Every safetensors size and offset is checked before use, and user
+  text cannot produce chat control tokens.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) covers data layout, ownership, threading and error handling.
+
+### Repository layout
+
+| Path | Contents |
+|---|---|
+| `include/tensorforge/` | Public headers |
+| `src/` | Model, generation, tokenizer and file readers |
+| `src/cpu/` | CPU backend and kernels |
+| `apps/` | `tensorforge-generate` |
+| `tests/` | GoogleTest suite and committed reference data |
+| `tools/` | Model download and reference data generators |
+| `docs/adr/` | Architecture decision records |
+
+## Correctness
+
+Expected values come from PyTorch and Transformers, not from TensorForge's own output.
+
+| Level | Check |
+|---|---|
+| Kernel | RMSNorm, RoPE, attention, gated SiLU and softmax against PyTorch or Transformers. The tiled linear kernel against a double-precision loop. |
+| Model | Logits and greedy tokens of a tiny random Llama model against Transformers, including cached prefill in several chunk sizes |
+| Tokenizer | Token ids against Hugging Face tokenizers, and round trips of arbitrary bytes |
+| Robustness | Corrupt files, bad shapes, a failed forward pass and concurrent callers |
+| Pretrained model | SmolLM2-135M-Instruct against Transformers, run on request |
+
+For the pretrained model, token ids and 32 greedy tokens matched for all five prompts, the longest
+being several hundred tokens. The largest logit difference was 6.4e-5 (x86-64 Linux, 2026-12-21).
+
+All reference data except the pretrained model's is committed, so the default suite needs neither
+Python nor a model download. To run the pretrained comparison:
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
@@ -49,16 +255,98 @@ python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
 TENSORFORGE_MODEL_DIR=models/SmolLM2-135M-Instruct ctest --preset release -R ModelReference
 ```
 
-On SmolLM2-135M-Instruct with five prompts of up to several hundred tokens, token ids and 32 greedy
-tokens were identical, and the largest logit difference was 6.4e-5 (2026-12-21, x86-64 Linux).
+## Performance
 
-## Documentation
+These are CPU figures for the reference path. They are not a comparison with other engines, and no
+GPU results exist yet.
 
-- [ARCHITECTURE.md](ARCHITECTURE.md): layers, data layout and current limits
-- [LEARNING_NOTES.md](LEARNING_NOTES.md): the concepts behind the code, with exercises
-- [docs/adr](docs/adr): design decisions
-- [CHANGELOG.md](CHANGELOG.md)
+| Threads | Time to first token | Prefill | Decode |
+|---:|---:|---:|---:|
+| 1 | 3,123 ms | 160 tokens/s | 21.4 tokens/s |
+| 2 | 1,764 ms | 284 tokens/s | 34.6 tokens/s |
+| 4 | 1,078 ms | 465 tokens/s | 41.9 tokens/s |
+
+SmolLM2-135M-Instruct in F32, one sequence, 501 prompt tokens and 65 generated tokens. Each value is
+the median of three runs on 2026-12-21, on a shared 4-thread cloud VM (Intel Xeon at 2.10 GHz with
+AVX-512, GCC 13.3, `release` preset). Prefill is prompt tokens divided by time to first token. Expect
+variation between runs on shared hardware.
+
+To reproduce, change `--threads`:
+
+```bash
+prompt=$(python3 -c 'print("The history of computing is a history of memory. " * 50)')
+build/release/tensorforge-generate --model models/SmolLM2-135M-Instruct --prompt "$prompt" \
+  --max-new-tokens 65 --ignore-eos --threads 4 > /dev/null
+```
+
+Decoding reads all 540 MB of F32 weights for every token, so memory bandwidth limits it. Prefill
+reuses each weight across the whole prompt, which is why it is faster per token and gains more from
+extra threads. [LEARNING_NOTES.md](LEARNING_NOTES.md) works through the arithmetic.
+
+## Research direction
+
+**Question:** does choosing the batch and the kernel variants together, from measured latency,
+improve serving goodput over choosing them separately?
+
+The fastest kernel can depend on batch size, sequence length and the mix of prefill and decoding, and
+the best batch depends in turn on how fast its kernels run. The planned scheduler will learn a cost
+model from kernel timings and search both choices together under latency targets.
+
+**Stopping rule:** an oracle scheduler with perfect cost knowledge must first beat the best baseline
+by at least 10 percent in goodput. If it does not, this direction will be dropped.
+
+This is a hypothesis. It has no results yet, and the project makes no claim of novelty.
+
+## Roadmap
+
+1. **CPU reference path.** Done.
+2. **Scheduler and simulator.** Scheduling policies as testable functions, replayed against synthetic
+   workloads.
+3. **CUDA backend.** Matrix multiplication, normalization, RoPE and tiled attention, each checked
+   against the CPU path and compared with PyTorch and cuBLAS.
+4. **Serving.** GPU memory pool, paged KV cache with prefix reuse, continuous batching, and an
+   OpenAI-compatible streaming server.
+5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.
+6. **Extensions.** Triton kernels, Python bindings, INT8 and INT4, speculative decoding, and
+   multi-GPU execution.
+
+Order and scope may change with measurements. Finished work is listed in
+[CHANGELOG.md](CHANGELOG.md).
+
+## Development
+
+| Preset | Purpose |
+|---|---|
+| `release` | Optimized for the build machine's CPU. Use it for measurements. |
+| `portable` | Optimized without machine-specific instructions |
+| `debug` | No optimization, for debugging |
+| `asan` | Address and undefined-behavior sanitizers |
+| `tsan` | Thread sanitizer |
+
+Each preset configures, builds and tests the same way as in [Build and test](#build-and-test), into
+`build/<preset>`. All presets treat compiler warnings as errors.
+
+CI runs on every pull request: GCC and Clang on Linux, Apple Clang on Apple silicon, both sanitizer
+presets, and a formatting check.
+
+### Contributing
+
+Bug reports and focused pull requests are welcome. For larger changes, open an issue first.
+
+- Add tests with the code. New kernels need a comparison with an independent reference.
+- Format with clang-format 18: `git ls-files '*.h' '*.cpp' | xargs clang-format-18 -i`
+- Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages.
+- Report the hardware, compiler and command with any performance figure.
+- Record decisions with lasting consequences in `docs/adr`.
+
+### Documentation
+
+- [ARCHITECTURE.md](ARCHITECTURE.md): layers, data layout, ownership and current limits
+- [LEARNING_NOTES.md](LEARNING_NOTES.md): the concepts behind each component, with exercises
+- [docs/adr](docs/adr): architecture decision records
+- [CHANGELOG.md](CHANGELOG.md): notable changes
 
 ## License
 
-Apache-2.0. Model weights are downloaded separately and have their own license.
+TensorForge is licensed under [Apache-2.0](LICENSE). Model weights are downloaded separately under
+their own license.
