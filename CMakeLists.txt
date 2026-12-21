@@ -24,6 +24,9 @@ add_library(tensorforge
   src/cpu/linear.cpp
   src/cpu/transformer_ops.cpp
   src/json.cpp
+  src/kv_cache.cpp
+  src/llama.cpp
+  src/model_config.cpp
   src/safetensors.cpp
   src/tensor.cpp
   src/thread_pool.cpp
