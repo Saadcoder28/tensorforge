@@ -32,6 +32,7 @@ add_library(tensorforge
   src/sampler.cpp
   src/sched/latency_model.cpp
   src/sched/planner.cpp
+  src/sched/simulator.cpp
   src/tensor.cpp
   src/thread_pool.cpp
   src/tokenizer.cpp

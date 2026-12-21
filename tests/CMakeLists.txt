@@ -21,6 +21,7 @@ add_executable(tensorforge_tests
   planner_test.cpp
   safetensors_test.cpp
   sampler_test.cpp
+  simulator_test.cpp
   tensor_test.cpp
   thread_pool_test.cpp
   tokenizer_test.cpp
