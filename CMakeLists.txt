@@ -20,6 +20,7 @@ include(cmake/CompilerFlags.cmake)
 
 add_library(tensorforge
   src/tensor.cpp
+  src/thread_pool.cpp
 )
 target_include_directories(tensorforge PUBLIC include)
 target_link_libraries(tensorforge PUBLIC Threads::Threads)

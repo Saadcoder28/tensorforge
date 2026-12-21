@@ -12,6 +12,7 @@ endif()
 
 add_executable(tensorforge_tests
   tensor_test.cpp
+  thread_pool_test.cpp
 )
 target_link_libraries(tensorforge_tests PRIVATE tensorforge GTest::gtest_main)
 target_compile_definitions(tensorforge_tests PRIVATE
