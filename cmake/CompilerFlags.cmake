@@ -1,0 +1,20 @@
+# Flags shared by every TensorForge target. -ffast-math is deliberately absent: it lets the compiler
+# assume that NaN and infinity never occur, and the softmax and sampling code relies on -inf.
+function(tensorforge_set_flags target)
+  target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor)
+  if(TENSORFORGE_WERROR)
+    target_compile_options(${target} PRIVATE -Werror)
+  endif()
+  if(TENSORFORGE_NATIVE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+      target_compile_options(${target} PRIVATE -mcpu=native)
+    else()
+      target_compile_options(${target} PRIVATE -march=native)
+    endif()
+  endif()
+  if(TENSORFORGE_SANITIZE)
+    target_compile_options(${target} PRIVATE -fsanitize=${TENSORFORGE_SANITIZE}
+                                             -fno-omit-frame-pointer -fno-sanitize-recover=all)
+    target_link_options(${target} PUBLIC -fsanitize=${TENSORFORGE_SANITIZE})
+  endif()
+endfunction()
