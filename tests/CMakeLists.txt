@@ -12,6 +12,7 @@ endif()
 
 add_executable(tensorforge_tests
   backend_test.cpp
+  generator_test.cpp
   json_test.cpp
   kernels_reference_test.cpp
   kernels_test.cpp
@@ -29,3 +30,13 @@ tensorforge_set_flags(tensorforge_tests)
 
 include(GoogleTest)
 gtest_discover_tests(tensorforge_tests DISCOVERY_TIMEOUT 60)
+
+# The command-line tool, end to end. The model has random weights, so only the statistics and the
+# error handling are checked.
+add_test(NAME cli_generates
+  COMMAND tensorforge-generate --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
+          --prompt "Hello" --chat --max-new-tokens 5 --ignore-eos --profile)
+set_tests_properties(cli_generates PROPERTIES PASS_REGULAR_EXPRESSION "generated 5 tokens")
+add_test(NAME cli_rejects_unknown_option COMMAND tensorforge-generate --bogus)
+set_tests_properties(cli_rejects_unknown_option PROPERTIES
+  PASS_REGULAR_EXPRESSION "error: unknown option --bogus")

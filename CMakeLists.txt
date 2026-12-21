@@ -23,6 +23,7 @@ add_library(tensorforge
   src/cpu/cpu_backend.cpp
   src/cpu/linear.cpp
   src/cpu/transformer_ops.cpp
+  src/generator.cpp
   src/json.cpp
   src/kv_cache.cpp
   src/llama.cpp
@@ -37,6 +38,10 @@ add_library(tensorforge
 target_include_directories(tensorforge PUBLIC include)
 target_link_libraries(tensorforge PUBLIC Threads::Threads)
 tensorforge_set_flags(tensorforge)
+
+add_executable(tensorforge-generate apps/generate.cpp)
+target_link_libraries(tensorforge-generate PRIVATE tensorforge)
+tensorforge_set_flags(tensorforge-generate)
 
 if(TENSORFORGE_BUILD_TESTS)
   enable_testing()
