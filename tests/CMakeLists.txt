@@ -18,6 +18,7 @@ add_executable(tensorforge_tests
   kernels_test.cpp
   llama_test.cpp
   model_reference_test.cpp
+  planner_test.cpp
   safetensors_test.cpp
   sampler_test.cpp
   tensor_test.cpp
