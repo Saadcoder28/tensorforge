@@ -11,6 +11,7 @@ if(NOT GTest_FOUND)
 endif()
 
 add_executable(tensorforge_tests
+  kernels_test.cpp
   tensor_test.cpp
   thread_pool_test.cpp
 )

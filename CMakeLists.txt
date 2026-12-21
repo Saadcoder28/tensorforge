@@ -19,6 +19,8 @@ find_package(Threads REQUIRED)
 include(cmake/CompilerFlags.cmake)
 
 add_library(tensorforge
+  src/cpu/linear.cpp
+  src/cpu/transformer_ops.cpp
   src/tensor.cpp
   src/thread_pool.cpp
 )
