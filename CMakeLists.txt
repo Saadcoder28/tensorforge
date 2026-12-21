@@ -44,9 +44,11 @@ tensorforge_set_flags(tensorforge)
 # The vector helpers in this file are internal to it, so how they cross an ABI boundary is moot.
 set_source_files_properties(src/cpu/linear.cpp PROPERTIES COMPILE_OPTIONS -Wno-psabi)
 
-add_executable(tensorforge-generate apps/generate.cpp)
-target_link_libraries(tensorforge-generate PRIVATE tensorforge)
-tensorforge_set_flags(tensorforge-generate)
+foreach(app generate simulate)
+  add_executable(tensorforge-${app} apps/${app}.cpp)
+  target_link_libraries(tensorforge-${app} PRIVATE tensorforge)
+  tensorforge_set_flags(tensorforge-${app})
+endforeach()
 
 if(TENSORFORGE_BUILD_TESTS)
   enable_testing()
