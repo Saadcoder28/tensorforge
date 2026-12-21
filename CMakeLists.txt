@@ -25,6 +25,7 @@ add_library(tensorforge
   src/safetensors.cpp
   src/tensor.cpp
   src/thread_pool.cpp
+  src/tokenizer.cpp
   src/unicode.cpp
 )
 target_include_directories(tensorforge PUBLIC include)

@@ -17,6 +17,7 @@ add_executable(tensorforge_tests
   safetensors_test.cpp
   tensor_test.cpp
   thread_pool_test.cpp
+  tokenizer_test.cpp
 )
 target_link_libraries(tensorforge_tests PRIVATE tensorforge GTest::gtest_main)
 target_compile_definitions(tensorforge_tests PRIVATE
