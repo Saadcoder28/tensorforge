@@ -21,8 +21,10 @@ include(cmake/CompilerFlags.cmake)
 add_library(tensorforge
   src/cpu/linear.cpp
   src/cpu/transformer_ops.cpp
+  src/json.cpp
   src/tensor.cpp
   src/thread_pool.cpp
+  src/unicode.cpp
 )
 target_include_directories(tensorforge PUBLIC include)
 target_link_libraries(tensorforge PUBLIC Threads::Threads)
