@@ -38,6 +38,8 @@ add_library(tensorforge
 target_include_directories(tensorforge PUBLIC include)
 target_link_libraries(tensorforge PUBLIC Threads::Threads)
 tensorforge_set_flags(tensorforge)
+# The vector helpers in this file are internal to it, so how they cross an ABI boundary is moot.
+set_source_files_properties(src/cpu/linear.cpp PROPERTIES COMPILE_OPTIONS -Wno-psabi)
 
 add_executable(tensorforge-generate apps/generate.cpp)
 target_link_libraries(tensorforge-generate PRIVATE tensorforge)
