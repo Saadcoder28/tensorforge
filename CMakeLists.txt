@@ -22,6 +22,7 @@ add_library(tensorforge
   src/cpu/linear.cpp
   src/cpu/transformer_ops.cpp
   src/json.cpp
+  src/safetensors.cpp
   src/tensor.cpp
   src/thread_pool.cpp
   src/unicode.cpp
