@@ -11,6 +11,7 @@ if(NOT GTest_FOUND)
 endif()
 
 add_executable(tensorforge_tests
+  backend_test.cpp
   json_test.cpp
   kernels_reference_test.cpp
   kernels_test.cpp
