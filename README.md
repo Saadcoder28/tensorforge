@@ -12,8 +12,9 @@ match Hugging Face Transformers, so it can serve as the oracle for the GPU kerne
 | CPU kernels, KV cache, sampling, generation | Working and tested |
 | Hugging Face weights and tokenizer (Llama architecture, byte-level BPE) | Working and tested |
 | CUDA and Triton kernels | Planned |
-| Joint choice of batch size and kernels from measured latency | Planned research |
-| Batching, scheduler, server, Python bindings, quantization | Planned |
+| Iteration planner and scheduling simulator | Working and tested, on invented latency profiles only |
+| Joint choice of batch size and kernels from measured latency | Research in progress, no hardware results |
+| Batched execution, server, Python bindings, quantization | Planned |
 
 ## Quick start
 
@@ -50,11 +51,13 @@ TENSORFORGE_MODEL_DIR=models/SmolLM2-135M-Instruct ctest --preset release -R Mod
 ```
 
 On SmolLM2-135M-Instruct with five prompts of up to several hundred tokens, token ids and 32 greedy
-tokens were identical, and the largest logit difference was 6.4e-5 (2026-12-21, x86-64 Linux).
+tokens were identical, and the largest logit difference was 6.4e-5. With `--extended`, 20 more prompts
+were identical for up to 256 greedy tokens each (2026-12-21, x86-64 Linux).
 
 ## Documentation
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): layers, data layout and current limits
+- [docs/scheduling.md](docs/scheduling.md): the planner, the simulator and what it shows so far
 - [LEARNING_NOTES.md](LEARNING_NOTES.md): the concepts behind the code, with exercises
 - [docs/adr](docs/adr): design decisions
 - [CHANGELOG.md](CHANGELOG.md)

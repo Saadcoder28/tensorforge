@@ -15,6 +15,10 @@ Tokenizer ── generate() ── Sampler          text ⇄ tokens, the decode 
 Each layer uses only the ones below it. `LlamaModel` contains no arithmetic and `cpu/kernels`
 contains no tensors, so a CUDA backend replaces the bottom row and nothing else.
 
+The scheduler in `sched/` stands beside this stack and does not depend on it. `plan_iteration` maps
+queue state and a latency model to the next batch and kernel. Today only the simulator calls it. See
+[docs/scheduling.md](docs/scheduling.md).
+
 ## Data layout
 
 Everything is dense and row-major.
@@ -58,7 +62,7 @@ implemented, because ignoring one would produce plausible but wrong text.
 
 ## Limits today
 
-- One sequence at a time. No batching, scheduler or server.
+- One sequence at a time. The planner exists, but no batched execution or server uses it yet.
 - Llama-architecture checkpoints in a single safetensors file. No RoPE scaling, no biases.
 - F32 arithmetic on the CPU only. BF16 and F16 weights are widened when loaded.
 - Little-endian machines with POSIX memory mapping: Linux and macOS.

@@ -15,3 +15,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - Greedy, temperature, top-k and top-p sampling with seeds that reproduce across platforms.
 - `tensorforge-generate`, a streaming command-line generator.
 - Reference tests against PyTorch and Transformers, and a GitHub Actions workflow.
+- Iteration planner: a pure function from queue state and a latency model to a batch and a kernel,
+  with fixed-budget, deadline and joint policies.
+- Scheduling simulator with open-loop workloads, and `tensorforge-simulate` to compare policies.
