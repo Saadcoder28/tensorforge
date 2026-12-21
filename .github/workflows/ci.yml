@@ -25,7 +25,7 @@ jobs:
           - { name: Linux Clang, os: ubuntu-24.04, preset: portable, cxx: clang++ }
           - { name: macOS Apple Silicon, os: macos-latest, preset: release, cxx: clang++ }
           - { name: Address and UB sanitizers, os: ubuntu-24.04, preset: asan, cxx: g++ }
-          - { name: Thread sanitizer, os: ubuntu-24.04, preset: tsan, cxx: clang++ }
+          - { name: Thread sanitizer, os: ubuntu-24.04, preset: tsan, cxx: g++ }
     env:
       CXX: ${{ matrix.cxx }}
     steps:
