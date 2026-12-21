@@ -17,12 +17,19 @@ class Value {
   using Array = std::vector<Value>;
   using Object = std::vector<Member>;  // In file order. A repeated key is an error.
 
-  Value() = default;
-  explicit Value(bool value) : data_(value) {}
-  explicit Value(double value) : data_(value) {}
-  explicit Value(std::string value) : data_(std::move(value)) {}
-  explicit Value(Array value) : data_(std::move(value)) {}
-  explicit Value(Object value) : data_(std::move(value)) {}
+  // Defined in json.cpp, where Member is complete. Defining them here would need its size too
+  // early.
+  Value();
+  explicit Value(bool value);
+  explicit Value(double value);
+  explicit Value(std::string value);
+  explicit Value(Array value);
+  explicit Value(Object value);
+  Value(const Value&);
+  Value(Value&&) noexcept;
+  Value& operator=(const Value&);
+  Value& operator=(Value&&) noexcept;
+  ~Value();
 
   bool is_null() const { return std::holds_alternative<std::monostate>(data_); }
   bool is_number() const { return std::holds_alternative<double>(data_); }

@@ -6,6 +6,7 @@
 #include <locale>
 #include <sstream>
 #include <unordered_set>
+#include <utility>
 
 #include "tensorforge/error.h"
 #include "tensorforge/unicode.h"
@@ -229,6 +230,18 @@ const T& get(const Data& data, const char* expected) {
 }
 
 }  // namespace
+
+Value::Value() = default;
+Value::Value(bool value) : data_(value) {}
+Value::Value(double value) : data_(value) {}
+Value::Value(std::string value) : data_(std::move(value)) {}
+Value::Value(Array value) : data_(std::move(value)) {}
+Value::Value(Object value) : data_(std::move(value)) {}
+Value::Value(const Value&) = default;
+Value::Value(Value&&) noexcept = default;
+Value& Value::operator=(const Value&) = default;
+Value& Value::operator=(Value&&) noexcept = default;
+Value::~Value() = default;
 
 bool Value::as_bool() const { return get<bool>(data_, "a boolean"); }
 double Value::as_double() const { return get<double>(data_, "a number"); }
