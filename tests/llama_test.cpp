@@ -1,0 +1,122 @@
+#include "tensorforge/llama.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "tensorforge/cpu/cpu_backend.h"
+#include "tensorforge/safetensors.h"
+
+namespace tensorforge {
+namespace {
+
+const std::filesystem::path kModel = std::filesystem::path(TENSORFORGE_FIXTURE_DIR) / "tiny_llama";
+
+float largest_difference(const Tensor& a, const Tensor& b) {
+  EXPECT_EQ(a.shape(), b.shape());
+  float largest = 0.0f;
+  for (std::size_t i = 0; i < a.host<float>().size(); ++i) {
+    largest = std::max(largest, std::abs(a.host<float>()[i] - b.host<float>()[i]));
+  }
+  return largest;
+}
+
+std::vector<std::int32_t> load_tokens(const SafetensorsFile& file, const char* name) {
+  const auto bytes = file.entry(name).bytes;
+  std::vector<std::int32_t> tokens(bytes.size() / sizeof(std::int32_t));
+  std::memcpy(tokens.data(), bytes.data(), bytes.size());
+  return tokens;
+}
+
+class LlamaTest : public testing::Test {
+ protected:
+  cpu::CpuBackend backend_{2};
+  LlamaModel model_ = LlamaModel::load(kModel, backend_);
+  SafetensorsFile reference_{kModel / "reference.safetensors"};
+  std::vector<std::int32_t> tokens_ = load_tokens(reference_, "tokens");
+  Tensor expected_ = reference_.load_f32("logits");
+};
+
+// The reference logits span roughly +-10, and float32 resolves that range to about 1e-6.
+constexpr float kTolerance = 5e-5f;
+
+TEST_F(LlamaTest, LogitsMatchTransformers) {
+  for (const char* variant : {"tiled", "reference"}) {
+    backend_.select_variant(Op::kLinear, variant);
+    KvCache cache(backend_, model_.config(), 40);
+    const Tensor logits = model_.forward(tokens_, cache, Logits::kEveryPosition);
+    EXPECT_LT(largest_difference(logits, expected_), kTolerance) << variant;
+    EXPECT_EQ(cache.length(), 40);
+  }
+}
+
+// Splitting the sequence differently must not change any prediction. This is what catches wrong
+// positions, a stale cache or a mask that is off by one.
+TEST_F(LlamaTest, CachedChunksMatchTransformers) {
+  for (std::size_t chunk : {1u, 7u, 39u}) {
+    KvCache cache(backend_, model_.config(), 40);
+    for (std::size_t start = 0; start < tokens_.size(); start += chunk) {
+      const std::size_t count = std::min(chunk, tokens_.size() - start);
+      const Tensor logits =
+          model_.forward(std::span(tokens_).subspan(start, count), cache, Logits::kLastPosition);
+      const auto last = static_cast<std::int64_t>(start + count - 1);
+      EXPECT_LT(largest_difference(logits, expected_.slice(last, 1)), kTolerance)
+          << "chunk " << chunk << " position " << last;
+    }
+  }
+}
+
+TEST_F(LlamaTest, TruncatedCacheReplaysTheSameLogits) {
+  KvCache cache(backend_, model_.config(), 40);
+  model_.forward(std::span(tokens_).first(30), cache);
+  cache.truncate(10);
+  const Tensor logits = model_.forward(std::span(tokens_).subspan(10, 5), cache);
+  EXPECT_LT(largest_difference(logits, expected_.slice(14, 1)), kTolerance);
+}
+
+TEST_F(LlamaTest, FailedForwardLeavesTheCacheUsable) {
+  KvCache cache(backend_, model_.config(), 12);
+  model_.forward(std::span(tokens_).first(10), cache);
+  EXPECT_THROW(model_.forward(std::span(tokens_).first(3), cache), Error);
+  const std::vector<std::int32_t> bad = {static_cast<std::int32_t>(model_.config().vocab_size)};
+  EXPECT_THROW(model_.forward(bad, cache), Error);
+  EXPECT_THROW(model_.forward({}, cache), Error);
+  EXPECT_EQ(cache.length(), 10);
+  const Tensor logits = model_.forward(std::span(tokens_).subspan(10, 2), cache);
+  EXPECT_LT(largest_difference(logits, expected_.slice(11, 1)), kTolerance);
+}
+
+TEST(ModelConfigTest, RejectsUnsupportedArchitectures) {
+  const std::filesystem::path path =
+      std::filesystem::path(testing::TempDir()) / "tensorforge_unsupported_config.json";
+  const std::string common =
+      R"("vocab_size":8,"hidden_size":8,"intermediate_size":8,"num_hidden_layers":1,)"
+      R"("num_attention_heads":2,"max_position_embeddings":8,"rms_norm_eps":1e-5,)";
+  const auto load = [&](const std::string& rest) {
+    std::ofstream(path) << "{" << common << rest << "}";
+    return ModelConfig::from_file(path);
+  };
+  const ModelConfig config =
+      load(R"("model_type":"llama","hidden_act":"silu","rope_theta":500,"eos_token_id":[1,2])");
+  EXPECT_EQ(config.kv_heads, 2);
+  EXPECT_EQ(config.head_dim, 4);
+  EXPECT_EQ(config.rope_theta, 500.0);
+  EXPECT_EQ(config.eos_tokens, (std::vector<std::int32_t>{1, 2}));
+  for (const char* rest :
+       {R"("model_type":"gpt2","hidden_act":"silu")", R"("model_type":"llama","hidden_act":"gelu")",
+        R"("model_type":"llama","hidden_act":"silu","mlp_bias":true)",
+        R"("model_type":"llama","hidden_act":"silu","num_key_value_heads":3)",
+        R"("model_type":"llama","hidden_act":"silu","rope_scaling":{"rope_type":"llama3"})"}) {
+    EXPECT_THROW(load(rest), Error) << rest;
+  }
+  std::filesystem::remove(path);
+}
+
+}  // namespace
+}  // namespace tensorforge

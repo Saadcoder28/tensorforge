@@ -1,0 +1,177 @@
+# Learning notes: the CPU reference path
+
+How each part works, why it is built this way, and what to be able to explain without the code open.
+Measurements are from one 4-thread cloud VM (Intel Xeon with AVX-512, GCC 13, `release` preset, shared
+hardware) on 2026-12-21. Treat them as rough: repeated runs varied by 10 to 25 percent.
+
+## 1. What a decoder does
+
+A language model maps a token sequence to one score per vocabulary entry, the logits for the next
+token. Generation runs it, picks a token, appends it and repeats (`src/generator.cpp`).
+
+SmolLM2-135M has 30 layers, a hidden size of 576 and 49,152 tokens. Each layer updates a running
+vector per position, the residual stream, twice (`LlamaModel::forward` in `src/llama.cpp`):
+
+```
+hidden += W_o · attention(q, k, v)          with q, k, v projected from norm(hidden)
+hidden += W_down · (silu(W_gate · x) * W_up · x)   with x = norm(hidden)
+```
+
+Attention moves information between positions. The MLP works on each position alone.
+
+## 2. Matrix multiply, and why the first version was slow
+
+Nearly all the time goes to `out = x · Wᵀ`. Checkpoints store `W` as `[out, in]`, so each output is
+the dot product of two contiguous rows (`src/cpu/linear.cpp`). Three ideas make it fast:
+
+- **SIMD lanes.** Floating-point addition is not associative, so a compiler may not split
+  `sum += x[i] * w[i]` into parallel lanes unless told that reordering is fine. `-ffast-math` says
+  so globally but also lets it assume infinities never happen, which breaks masking. We keep 16
+  explicit partial sums instead.
+- **Unrolling by four rows.** Each loaded piece of `x` is used by four weight rows, and several
+  independent multiply-adds are in flight at once, which hides their latency.
+- **Tiling.** With many input rows, a 256 KB block of weights is reused by every row before moving
+  on, so it is read from memory once and from cache afterwards.
+
+The first version kept the partial sums in plain arrays. It passed every test and ran at 3 GFLOP/s on
+one thread. The profile put 96 percent of the time in `linear`. Switching to compiler vector types, which stay in
+registers, gave 25 GFLOP/s with the same arithmetic. The likely cause is that GCC wrote the arrays
+back to memory on every step; confirming that in the assembly is a good exercise.
+
+**The GPU version:** tiles become shared memory, lanes become warps and Tensor Cores, and the same
+question decides performance: how often is each weight reused per load?
+
+## 3. Prefill is limited by arithmetic, decoding by memory
+
+Arithmetic intensity is operations per byte moved. One token uses each 4-byte weight for one multiply
+and one add, so 0.5 FLOP per byte. With `n` tokens at once it is up to `n / 2`.
+
+- **Decoding:** each token reads about 135M weights × 4 bytes = 540 MB. At the measured 35 tokens per
+  second that is about 19 GB/s of weights. More threads helped little: 17, 27 and 32 tokens per second
+  with 1, 2 and 4 threads.
+- **Prefill:** 501 tokens took about 1.3 s, or 390 tokens per second, over ten times the
+  decoding rate on the same hardware.
+
+This is the central fact of inference serving. Batching several sequences reuses each weight and
+raises intensity, quantization shrinks the bytes, and a scheduler decides how to mix the two phases.
+
+## 4. Softmax
+
+`exp(x)` overflows float32 near 88. Softmax does not change when a constant is subtracted from every
+input, so we subtract the maximum. The largest exponent is then 0 and the others can only underflow
+to 0, which is the right answer. If every input is `-inf` there is no distribution, and
+we throw rather than return NaN.
+
+## 5. RMSNorm
+
+`x / sqrt(mean(x²) + eps) * weight`. Unlike LayerNorm it subtracts no mean and has no bias, so it
+needs one reduction instead of two. `eps` sits inside the square root and keeps a zero row finite. On
+a GPU this is a parallel reduction followed by a map.
+
+## 6. Rotary position embedding
+
+Attention alone ignores order. RoPE splits each query and key into pairs and rotates pair `i` by
+`position · theta^(-2i/d)`. A dot product of two rotated vectors depends only on the difference of
+the angles, so attention scores see relative position. `RopeTest.DotProductDependsOnRelativePosition`
+checks exactly that.
+
+Two traps:
+
+- **Which elements pair up.** The original Llama code pairs neighbours `(0, 1)`. Hugging Face pairs
+  `(i, i + d/2)` and permutes the weights to match. Using the wrong one gives fluent-looking code and
+  nonsense output.
+- **Precision.** At position 8,000 a float32 angle has an error near 5e-4. We compute angles in double
+  and store the sine and cosine as float32. Transformers uses float32 angles, so some of the
+  difference at late positions may come from its side.
+
+## 7. Attention with grouped heads
+
+`softmax(q · kᵀ / sqrt(d)) · v`, computed per head over positions up to the query's own. The scale
+keeps scores from growing with `d` and saturating the softmax. The mask is a loop bound, not a matrix.
+
+The model has 9 query heads and 3 key/value heads. Three query heads share each key/value head, which
+cuts the cache to a third.
+
+The CPU kernel holds one row of scores at a time. That is the same idea as FlashAttention: never
+write the full `n × n` score matrix to slow memory. FlashAttention adds tiles over keys and a softmax
+that is corrected as each tile arrives, because a GPU's fast memory cannot hold a whole row.
+
+## 8. KV cache
+
+Earlier keys and values never change, because each position sees only the past. Storing them turns a
+decode step from reprocessing the whole sequence into processing one token.
+
+Cost per token: `30 layers × 2 × 3 heads × 64 dims × 4 bytes = 46 KB`. The full 8,192-token context
+needs 377 MB, more than the BF16 weights. That is why real servers page, share and evict cache.
+
+Two details in the code:
+
+- Keys and values are projected directly into cache memory, so there is no append copy.
+- The length advances only after every layer has written. `truncate` just lowers the length, which is
+  what speculative decoding needs when a guess is rejected.
+
+## 9. Weights and number formats
+
+A safetensors file is a length, a JSON header and raw data. We memory-map it, so pages load on first
+use, and validate every offset, because a header is untrusted input.
+
+BF16 is the top half of a float32: same range, 8 bits of precision. Widening is a shift. FP16 has more
+precision and far less range (largest value 65,504), and its subnormals need care.
+
+## 10. Tokenizer
+
+Byte-level BPE starts from bytes and repeatedly joins the adjacent pair learned earliest. Text is
+first split into words with the GPT-2 pattern, which we scan by hand because the C++ standard regex
+has no Unicode classes. SmolLM also makes every digit its own token.
+
+`encode_word` keeps symbols in a linked list and candidate pairs in a heap: `O(n log n)`. Rescanning
+for the best pair is `O(n²)`, which a long run of one character turns into a denial of service.
+Stale heap entries are detected when popped instead of being removed.
+
+Two problems that only show up in products:
+
+- A token can end in the middle of a character, so `StreamDecoder` holds bytes back until it is whole.
+- If user text could become `<|im_end|>`, a user could fake a turn of the conversation. User text is
+  encoded with `ControlTokens::kAsText`.
+
+## 11. Sampling
+
+Temperature divides the logits. Top-k keeps the k best. Top-p keeps the smallest set that reaches
+probability p. Then one uniform number walks the cumulative distribution. The C++ standard fixes the
+output of `mt19937_64` but not of `uniform_real_distribution`, so we convert bits ourselves and a seed
+gives the same draws on Linux and macOS.
+
+## 12. Threads
+
+`ThreadPool` hands out chunks under one mutex. A lock per chunk is fine because chunks take
+microseconds or more. Waking a sleeping thread also takes microseconds, so products under 200,000
+multiply-adds stay on one thread. That threshold came from comparing 0, 200,000 and 500,000 on this
+VM (about 34, 36 and 32 tokens per second), a small gap next to the noise. It should be measured again
+on Apple silicon.
+
+## 13. How we know it is right
+
+- **An independent oracle.** Expected values come from PyTorch and Transformers, never from our code.
+- **Bounds with a reason.** The matmul test uses the standard error bound for a dot product.
+- **Consistency.** Prefilling in chunks of 1, 7 or 39 must give the same logits.
+- **Do the tests notice bugs?** Six faults were planted one at a time: a flipped RoPE sign, a mask off
+  by one, a wrong epsilon, a wrong position offset, wrong head grouping and a 0.01 percent error in the
+  attention scale. Each made at least four tests fail.
+- **A second compiler.** Clang rejected a JSON class that GCC accepted, because a type was used before
+  it was complete.
+
+## Questions to practise
+
+1. Decoding is slower per token than prefill on the same hardware. Why, and what are three remedies?
+2. Halve the weight precision. What happens to decode speed? To prefill speed?
+3. Why can the compiler not vectorize a simple dot-product loop at `-O3`?
+4. The cache layout puts position first. Which access pattern does that hurt?
+5. Greedy output differs from a reference after 40 tokens. How do you find the cause?
+6. What breaks if the KV cache length advances at the start of `forward`?
+7. When is `top_p` applied relative to temperature, and does the order matter?
+
+## Build it yourself
+
+In this order, from an empty file, with the existing tests as the judge: `softmax`, `rms_norm`,
+`apply_rope`, `attention`, `dot4`, then `ThreadPool::parallel_for`. The last one is the hardest to get
+right. Run it under the `tsan` preset.

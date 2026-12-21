@@ -1,0 +1,6 @@
+# Used only to regenerate reference data. Neither the engine nor its tests need Python.
+numpy==2.5.5
+safetensors==0.8.0
+tokenizers==0.23.3
+torch==2.16.0
+transformers==5.27.1
