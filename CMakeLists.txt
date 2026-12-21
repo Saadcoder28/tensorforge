@@ -28,6 +28,7 @@ add_library(tensorforge
   src/llama.cpp
   src/model_config.cpp
   src/safetensors.cpp
+  src/sampler.cpp
   src/tensor.cpp
   src/thread_pool.cpp
   src/tokenizer.cpp
