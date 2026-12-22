@@ -40,6 +40,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Prefix cache | Tested | Requests that start with the same tokens share cache blocks. Least recently used prefixes are evicted. |
 | Generation | Tested | Greedy, temperature, top-k and top-p sampling, reproducible seeds, streaming, cancellation |
 | HTTP server | Tested | OpenAI-compatible completions and chats, streaming, cancellation on disconnect, load limits, Prometheus metrics |
+| Load generator | Tested | Poisson arrivals, latency percentiles and goodput, as in the simulator |
 | Checkpoint loading | Tested | Memory-mapped safetensors in F32, F16 and BF16 |
 | Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
 | Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
@@ -290,7 +291,7 @@ The main design choices are:
 | `src/cuda/` | CUDA backend and kernels |
 | `src/sched/` | Latency models, kernel profiler, iteration planner and simulator |
 | `src/server/` | HTTP parsing, the OpenAI-compatible API and the server |
-| `apps/` | `tensorforge-generate`, `-serve`, `-bench`, `-profile` and `-simulate` |
+| `apps/` | `tensorforge-generate`, `-serve`, `-load`, `-bench`, `-profile` and `-simulate` |
 | `tests/` | GoogleTest suite and committed reference data |
 | `tools/` | Model download and reference data generators |
 | `docs/adr/` | Architecture decision records |
@@ -375,6 +376,27 @@ Same machine and method, 16 generated tokens per request, prefix already cached.
 best case. Prompts with little in common gain nothing. Reproduce with `--prompt-tokens 512
 --new-tokens 16 --max-concurrency 4`, with and without `--shared-tokens 480`.
 
+Through the HTTP server, with requests arriving at random times:
+
+| Arrivals per second | Goodput | Output tokens/s | Time to first token, p50 / p95 | Time per token, p50 |
+|---:|---:|---:|---:|---:|
+| 0.5 | 0.40 | 14 | 0.30 / 0.73 s | 32 ms |
+| 1 | 0.68 | 27 | 0.35 / 0.94 s | 44 ms |
+| 2 | 0.65 | 49 | 0.52 / 1.77 s | 78 ms |
+| 4 | 0.00 | 68 | 1.83 / 3.80 s | 264 ms |
+
+Goodput counts the requests per second that got their first token within 1 s and later tokens within
+100 ms on average. At 4 arrivals per second the server produces the most tokens and almost no request
+meets its targets, which is the problem that latency-aware scheduling addresses. Median of three seeds
+with 40 requests each, on the same machine as above, on 2026-12-22. The load generator shared the
+machine with the server. Prompts have a median of 128 random tokens and answers of 32. So few requests
+give a coarse picture: at 2 arrivals per second, goodput ranged from 0.28 to 0.94 between seeds. To
+reproduce, start `tensorforge-serve` with its defaults and run this with `--seed` 0, 1 and 2:
+
+```bash
+build/release/tensorforge-load --requests 40 --rates 0.5,1,2,4 --itl-target 0.1 --last-token-id 49151
+```
+
 Decoding reads all 540 MB of F32 weights for every token, so memory bandwidth limits it. Prefill
 reuses each weight across the whole prompt, which is why it is faster per token and gains more from
 extra threads. [LEARNING_NOTES.md](LEARNING_NOTES.md) works through the arithmetic.
@@ -408,7 +430,7 @@ build/release/tensorforge-simulate --profile stepped
 3. **CUDA backend.** In progress. All operations are written and await their first GPU run. Next
    is tuning against cuBLAS and PyTorch.
 4. **Serving.** Done on the CPU: continuous batching, the paged KV cache, the prefix cache and an
-   OpenAI-compatible streaming server. Next are stop strings and a load generator.
+   OpenAI-compatible streaming server with a load generator. Next are stop strings.
 5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.
 6. **Extensions.** Triton kernels, Python bindings, INT8 and INT4, speculative decoding, and
    multi-GPU execution.

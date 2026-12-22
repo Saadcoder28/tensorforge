@@ -19,6 +19,7 @@
 #include "tensorforge/cpu/cpu_backend.h"
 #include "tensorforge/error.h"
 #include "tensorforge/json.h"
+#include "tensorforge/server/load.h"
 
 namespace tensorforge::server {
 namespace {
@@ -389,6 +390,55 @@ TEST_F(ServerTest, StopsWithWorkInProgress) {
   server.reset();
   EXPECT_LT(std::chrono::steady_clock::now() - begin, std::chrono::seconds(3));
   reader.join();
+}
+
+TEST_F(ServerTest, LoadGeneratorMeasuresWhatClientsSee) {
+  ServerOptions steady = options();
+  steady.engine.on_iteration = [](const IterationRecord&) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  };
+  const auto server = start(steady);
+  LoadOptions load;
+  load.port = server->port();
+  load.shared_tokens = 16;
+  load.first_token_target = 60;
+  load.token_target = 60;
+  const std::vector<sched::SimulatedRequest> workload = {
+      {0, 24, 10}, {0.05, 30, 20}, {0.3, 40, 30}};
+  const LoadResult result = run_load(workload, load);
+  EXPECT_EQ(result.completed, 3);
+  EXPECT_EQ(result.met_targets, 3);
+  EXPECT_EQ(metric(*server, "generated_tokens_total"), 60);
+  EXPECT_NEAR(result.output_tokens_per_second * result.duration, 60, 1e-6);
+  // The last request arrives at 0.3 s, and 30 iterations take at least 10 ms each.
+  EXPECT_GT(result.duration, 0.55);
+  EXPECT_GT(result.time_per_token.p50, 0.008);
+  EXPECT_GE(result.first_token.p50, 0.0);
+  EXPECT_LT(result.first_token.p99, result.duration);
+  EXPECT_GE(metric(*server, "cached_prompt_tokens_total"), 16);  // For the last request.
+
+  load.token_target = 0.001;
+  load.seed = 1;
+  EXPECT_EQ(run_load(workload, load).met_targets, 0);
+}
+
+// An open loop charges a late start to the server, so waiting in the queue shows up as latency.
+TEST_F(ServerTest, LoadGeneratorCountsWaitingAndRefusals) {
+  ServerOptions small = options();
+  small.engine.max_running = 1;
+  small.engine.max_queued = 1;
+  small.engine.on_iteration = [](const IterationRecord&) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  };
+  const auto server = start(small);
+  LoadOptions load;
+  load.port = server->port();
+  const std::vector<sched::SimulatedRequest> workload = {{0, 8, 30}, {0.2, 8, 30}, {0.3, 8, 30}};
+  const LoadResult result = run_load(workload, load);
+  EXPECT_EQ(result.completed, 2);
+  EXPECT_EQ(result.rejected, 1);
+  EXPECT_EQ(result.failed, 0);
+  EXPECT_GT(result.first_token.p99, 0.2);  // The second waits for the first, about 0.4 s.
 }
 
 TEST_F(ServerTest, RefusesAnAddressInUse) {

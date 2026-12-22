@@ -69,6 +69,10 @@ add_test(NAME cli_serve_rejects_a_bad_address
           --address nowhere)
 set_tests_properties(cli_serve_rejects_a_bad_address PROPERTIES
   PASS_REGULAR_EXPRESSION "error: server: not an IPv4 address: nowhere")
+add_test(NAME cli_load_reports_a_missing_server
+  COMMAND tensorforge-load --port 1 --requests 1 --rates 1000)
+set_tests_properties(cli_load_reports_a_missing_server PROPERTIES
+  PASS_REGULAR_EXPRESSION "error: no request was completed")
 add_test(NAME cli_simulates COMMAND tensorforge-simulate --requests 20 --seeds 1)
 set_tests_properties(cli_simulates PROPERTIES PASS_REGULAR_EXPRESSION "oracle,9,")
 add_test(NAME cli_benchmarks
