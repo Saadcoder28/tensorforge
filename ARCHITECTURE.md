@@ -14,7 +14,8 @@ Tokenizer ── generate() ── Sampler          text ⇄ tokens, the decode 
 
 Each layer uses only the ones below it. `LlamaModel` contains no arithmetic and `cpu/kernels`
 contains no tensors, so a CUDA backend replaces the bottom row and nothing else. `CudaBackend`
-does that. It has not run on a GPU yet. See [docs/gpu.md](docs/gpu.md).
+does that. It has never run on a GPU, so its execution and correctness there are
+unverified. See [docs/gpu.md](docs/gpu.md).
 
 The scheduler in `sched/` does not depend on this stack. `plan_iteration` maps queue state and a
 latency model to the next batch and kernel. The simulator and `Engine` both call it. See
@@ -78,6 +79,13 @@ engine, and each connection has its own.
    cancels the request.
 
 See [ADR 0004](docs/adr/0004-http-server.md).
+
+## Python module
+
+`python/bindings.cpp` puts one `Engine` behind a mutex. A Python thread that waits for its request runs
+iterations itself, and each iteration advances the requests of all threads. Python's global lock is
+released while an iteration runs, and never waited for while the mutex is held, so the two cannot
+deadlock. Signals are checked between iterations.
 
 ## KV cache memory
 

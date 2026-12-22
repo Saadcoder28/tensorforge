@@ -1,7 +1,17 @@
 # CUDA backend
 
-**Status: compiled, not yet run on a GPU.** The kernels build for the A10G (`sm_86`) with nvcc 12.9.
-Their arithmetic and synchronization are tested on the host. No speed is known.
+**Status: GPU execution and correctness are unverified.** No part of this backend has ever run on a GPU.
+
+| Claim | Evidence |
+|---|---|
+| The kernels compile for `sm_86` (A10, A10G) | nvcc 12.9, in CI |
+| The kernel source computes the right results | Run on the CPU in an emulation, against the CPU backend and Transformers |
+| The compiled kernels compute the right results on a GPU | **None** |
+| Allocation, copies, streams, pinned memory and the cuBLAS call work | **None** |
+| Any speed, or any advantage of one kernel over another | **None** |
+
+The [first session on a GPU](#first-session-on-a-gpu) fills the last three rows. Until its first step has
+passed, do not rely on output from `--device cuda`.
 
 ## Matrix kernels
 

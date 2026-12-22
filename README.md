@@ -14,14 +14,18 @@ together, from measured latency. Today it runs on the CPU. That path matches Hug
 Transformers and will be the reference that the CUDA kernels are tested against.
 
 > **Status: early development.** The CPU path works and is tested, from the kernels to an HTTP server
-> with continuous batching. Latency-aware scheduling policies run in simulation. A CUDA backend exists
-> but has not run on a GPU yet. See [Project status](#project-status).
+> with continuous batching. Latency-aware scheduling policies run in simulation.
+>
+> **GPU execution and correctness are unverified.** The CUDA backend compiles, and its kernel source is
+> tested on the CPU, but no part of it has ever run on a GPU. Use `--device cpu` for results you rely on.
+> See [Project status](#project-status).
 
 **Contents:**
 [Status](#project-status) ·
 [Quick start](#quick-start) ·
 [Command line](#command-line) ·
 [C++ API](#c-api) ·
+[Python](#python) ·
 [Models](#supported-models) ·
 [Architecture](#architecture) ·
 [Correctness](#correctness) ·
@@ -40,15 +44,15 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Prefix cache | Tested | Requests that start with the same tokens share cache blocks. Least recently used prefixes are evicted. |
 | Generation | Tested | Greedy, temperature, top-k and top-p sampling, reproducible seeds, streaming, cancellation |
 | HTTP server | Tested | OpenAI-compatible completions and chats, streaming, cancellation on disconnect, load limits, Prometheus metrics |
+| Python bindings | Tested | Batched generation, streaming and chats. Requests of several threads share batches. |
 | Load generator | Tested | Poisson arrivals, latency percentiles and goodput, as in the simulator |
 | Checkpoint loading | Tested | Memory-mapped safetensors in F32, F16 and BF16 |
 | Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
 | Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
 | Iteration planner and workload simulator | Tested | Drives the engine with a fixed token budget by default. Policies compared on invented latency profiles only. |
-| CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Not yet run on a GPU.** See [docs/gpu.md](docs/gpu.md) |
+| CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Never run on a GPU, so execution, correctness and speed there are unverified.** See [docs/gpu.md](docs/gpu.md) |
 | Kernel profiler | Tested on the CPU | Times every kernel on a model's matrix shapes and feeds the simulator |
 | Triton kernels | Planned | |
-| Python bindings | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
 
 "Tested" means covered by the automated suite that CI runs on Linux and macOS.
@@ -62,8 +66,8 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 - A C++20 compiler. CI uses GCC 13, Clang 18 and Apple Clang.
 - About 270 MB of disk space for the example model
 
-GoogleTest is downloaded at configure time if it is not installed. Python is needed only to
-regenerate reference data.
+GoogleTest is downloaded at configure time if it is not installed. Python is needed only for
+the Python package and to regenerate reference data.
 
 ```bash
 brew install cmake ninja googletest                    # macOS, with the Xcode command line tools
@@ -140,7 +144,7 @@ OpenAI's client libraries work too, with `http://127.0.0.1:8080/v1` as the base 
 | `--top-p P` | 1 | Sample from the smallest set with probability P. 1 turns it off. |
 | `--seed S` | 0 | Random seed for sampling |
 | `--prefill-chunk N` | 0 | Prompt tokens per forward pass. 0 runs the whole prompt at once. |
-| `--device NAME` | cpu | `cpu`, or `cuda` in a build with the CUDA backend |
+| `--device NAME` | cpu | `cpu`, or `cuda` in a build with the CUDA backend, which is unverified |
 | `--threads N` | 0 | CPU thread count. 0 uses every hardware thread. |
 | `--ignore-eos` | off | Continue after an end-of-sequence token |
 | `--profile` | off | Print the time spent in each operation |
@@ -224,6 +228,28 @@ unsupported models throw `tensorforge::Error`.
 
 The API is unstable until the first tagged release.
 
+## Python
+
+```bash
+pip install .  # In the repository. Compiles the engine, which needs a C++20 compiler.
+```
+
+```python
+import tensorforge
+
+llm = tensorforge.LLM("models/SmolLM2-135M-Instruct")
+
+for completion in llm.generate(["The capital of France is", "Water boils at"], max_tokens=16):
+    print(completion.text, completion.finish_reason)
+
+for text in llm.chat([{"role": "user", "content": "What is gravity?"}], stream=True):
+    print(text, end="", flush=True)
+```
+
+`generate` runs its prompts as one batch. Several Python threads can use one `LLM`, and their requests
+then share batches too. Dropping a stream cancels it. A build from source uses no instructions specific
+to the machine. For full speed, pass `-C cmake.define.TENSORFORGE_NATIVE=ON` to `pip install`.
+
 ## Supported models
 
 SmolLM2-135M-Instruct is the only pretrained checkpoint verified so far. Others should load if they
@@ -292,6 +318,7 @@ The main design choices are:
 | `src/sched/` | Latency models, kernel profiler, iteration planner and simulator |
 | `src/server/` | HTTP parsing, the OpenAI-compatible API and the server |
 | `apps/` | `tensorforge-generate`, `-serve`, `-load`, `-bench`, `-profile` and `-simulate` |
+| `python/` | Python package |
 | `tests/` | GoogleTest suite and committed reference data |
 | `tools/` | Model download and reference data generators |
 | `docs/adr/` | Architecture decision records |
@@ -432,7 +459,7 @@ build/release/tensorforge-simulate --profile stepped
 4. **Serving.** Done on the CPU: continuous batching, the paged KV cache, the prefix cache and an
    OpenAI-compatible streaming server with a load generator.
 5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.
-6. **Extensions.** Triton kernels, Python bindings, INT8 and INT4, speculative decoding, and
+6. **Extensions.** Triton kernels, INT8 and INT4, speculative decoding, and
    multi-GPU execution.
 
 Order and scope may change with measurements. Finished work is listed in
@@ -453,7 +480,7 @@ Each preset configures, builds and tests the same way as in [Build and test](#bu
 `build/<preset>`. All presets treat compiler warnings as errors.
 
 CI runs on every pull request: GCC and Clang on Linux, Apple Clang on Apple silicon, both sanitizer
-presets, a CUDA build without a GPU, and a formatting check.
+presets, a CUDA build without a GPU, the Python package, and a formatting check.
 
 ### Contributing
 
