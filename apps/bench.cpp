@@ -10,8 +10,8 @@
 #include <string_view>
 #include <vector>
 
-#include "tensorforge/cpu/cpu_backend.h"
 #include "tensorforge/engine.h"
+#include "tensorforge/make_backend.h"
 
 namespace {
 
@@ -23,7 +23,8 @@ constexpr const char* kUsage = R"(Usage: tensorforge-bench --model DIR [options]
   --new-tokens N      Generated tokens per request. Default 64
   --max-concurrency N Doubles from 1 up to this. Default 16
   --token-budget N    Rows per iteration. Default 256
-  --threads N         Default 0 (one per hardware thread)
+  --device NAME       cpu (default) or cuda
+  --threads N         For the cpu device. Default 0 (one per hardware thread)
 
 All requests of a run arrive at once. Prints CSV.
 )";
@@ -42,6 +43,7 @@ int run(int argc, char** argv) {
   std::int64_t new_tokens = 64;
   std::int64_t max_concurrency = 16;
   std::int64_t token_budget = 256;
+  std::string device = "cpu";
   std::int64_t threads = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string_view option = argv[i];
@@ -61,6 +63,8 @@ int run(int argc, char** argv) {
       max_concurrency = parse(option, value);
     } else if (option == "--token-budget") {
       token_budget = parse(option, value);
+    } else if (option == "--device") {
+      device = value;
     } else if (option == "--threads") {
       threads = parse(option, value);
     } else {
@@ -69,11 +73,11 @@ int run(int argc, char** argv) {
   }
   check(!directory.empty(), "--model is required");
 
-  cpu::CpuBackend backend(static_cast<int>(threads));
-  const LlamaModel model = LlamaModel::load(directory, backend);
+  const auto backend = make_backend(device, static_cast<int>(threads));
+  const LlamaModel model = LlamaModel::load(directory, *backend);
   // A fixed token budget never consults the predictions, so their values do not matter here.
-  const sched::LatencyTable latency({"tiled"}, {1, 2}, {0, 1},
-                                    [](std::size_t, const sched::Load&) { return 1.0; });
+  const sched::LatencyTable latency({std::string(backend->variants(Op::kLinear).front())}, {1, 2},
+                                    {0, 1}, [](std::size_t, const sched::Load&) { return 1.0; });
 
   std::printf(
       "concurrency,seconds,output_tokens_per_second,mean_ttft_ms,mean_decode_interval_ms\n");
