@@ -363,127 +363,19 @@ then takes a few minutes.
 
 ## Performance
 
-These are CPU figures for the reference path. They are not a comparison with other engines, and no
-GPU results exist yet.
+These are CPU figures for the reference path, with SmolLM2-135M-Instruct on a shared 4-thread cloud VM.
+**No GPU results exist yet**, and this is no comparison with other engines.
 
-| Threads | Time to first token | Prefill | Decode |
-|---:|---:|---:|---:|
-| 1 | 3,123 ms | 160 tokens/s | 21.4 tokens/s |
-| 2 | 1,764 ms | 284 tokens/s | 34.6 tokens/s |
-| 4 | 1,078 ms | 465 tokens/s | 41.9 tokens/s |
+| Measurement | Result |
+|---|---|
+| Decoding one request, 4 threads | 43 tokens/s with BF16 weights, 33 with F32 |
+| Perplexity and weight memory, INT8 | 22.54 and 143 MB, against 22.48 and 269 MB in BF16 |
+| The same for INT4 | 28.27 and 90 MB, a clear loss of accuracy |
+| Speculative decoding | 48 to 87 tokens/s when the answer mostly copies the prompt, no gain for a story |
+| 480 of 512 prompt tokens in the prefix cache | First token after 153 ms instead of 1,439 ms |
 
-SmolLM2-135M-Instruct in F32, one sequence, 501 prompt tokens and 65 generated tokens. Each value is
-the median of three runs on 2026-12-21, on a shared 4-thread cloud VM (Intel Xeon at 2.10 GHz with
-AVX-512, GCC 13.3, `release` preset). Prefill is prompt tokens divided by time to first token. Expect
-variation between runs on shared hardware.
-
-To reproduce, change `--threads`:
-
-```bash
-prompt=$(python3 -c 'print("The history of computing is a history of memory. " * 50)')
-build/release/tensorforge-generate --model models/SmolLM2-135M-Instruct --prompt "$prompt" \
-  --max-new-tokens 65 --ignore-eos --threads 4 > /dev/null
-```
-
-With several requests at once, each weight read from memory serves all of them:
-
-| Concurrent requests | Output tokens/s, prefill included | Mean time between tokens |
-|---:|---:|---:|
-| 1 | 30 | 29 ms |
-| 2 | 46 | 34 ms |
-| 4 | 67 | 46 ms |
-| 8 | 84 | 69 ms |
-| 16 | 99 | 113 ms |
-
-Same machine and model, median of three runs on 2026-12-22 with 128 random prompt tokens and 64
-generated tokens per request, all arriving together. Reproduce with
-`build/release/tensorforge-bench --model models/SmolLM2-135M-Instruct`.
-
-When requests share the start of their prompt, the prefix cache skips that part:
-
-| Concurrent requests | Mean time to first token, nothing shared | 480 of 512 prompt tokens shared |
-|---:|---:|---:|
-| 1 | 1,439 ms | 153 ms |
-| 2 | 2,250 ms | 265 ms |
-| 4 | 4,142 ms | 490 ms |
-
-Same machine and method, 16 generated tokens per request, prefix already cached. This is close to the
-best case. Prompts with little in common gain nothing. Reproduce with `--prompt-tokens 512
---new-tokens 16 --max-concurrency 4`, with and without `--shared-tokens 480`.
-
-Through the HTTP server, with requests arriving at random times:
-
-| Arrivals per second | Goodput | Output tokens/s | Time to first token, p50 / p95 | Time per token, p50 |
-|---:|---:|---:|---:|---:|
-| 0.5 | 0.40 | 14 | 0.30 / 0.73 s | 32 ms |
-| 1 | 0.68 | 27 | 0.35 / 0.94 s | 44 ms |
-| 2 | 0.65 | 49 | 0.52 / 1.77 s | 78 ms |
-| 4 | 0.00 | 68 | 1.83 / 3.80 s | 264 ms |
-
-Goodput counts the requests per second that got their first token within 1 s and later tokens within
-100 ms on average. At 4 arrivals per second the server produces the most tokens and almost no request
-meets its targets, which is the problem that latency-aware scheduling addresses. Median of three seeds
-with 40 requests each, on the same machine as above, on 2026-12-22. The load generator shared the
-machine with the server. Prompts have a median of 128 random tokens and answers of 32. So few requests
-give a coarse picture: at 2 arrivals per second, goodput ranged from 0.28 to 0.94 between seeds. To
-reproduce, start `tensorforge-serve` with its defaults and run this with `--seed` 0, 1 and 2:
-
-```bash
-build/release/tensorforge-load --requests 40 --rates 0.5,1,2,4 --itl-target 0.1 --last-token-id 49151
-```
-
-The tables above were measured with weights widened to F32. By default the CPU backend now keeps BF16
-matrices as they are and widens them in registers, which needs half the memory and gives bit-identical
-results:
-
-| Threads | Decode, F32 weights | Decode, BF16 weights | Time to first token, F32 / BF16 |
-|---:|---:|---:|---:|
-| 1 | 18.4 tokens/s | 25.9 tokens/s | 4,379 / 4,045 ms |
-| 2 | 28.6 tokens/s | 40.7 tokens/s | 2,247 / 2,148 ms |
-| 4 | 33.0 tokens/s | 42.9 tokens/s | 1,357 / 1,382 ms |
-
-Same machine, model and prompt as the first table, median of five alternating runs on 2026-12-22. The
-shared machine was slower than on the day before, so compare only within this table. To reproduce, add
-`--weights f32` or `--weights compact` to the first command.
-
-Quantized weights are smaller still, at the price of accuracy:
-
-| Weights | Memory | Perplexity | Decode, 1 thread | Decode, 4 threads |
-|---|---:|---:|---:|---:|
-| BF16 | 269 MB | 22.48 | 30.6 tokens/s | 38.3 tokens/s |
-| INT8 | 143 MB | 22.54 | 37.2 tokens/s | 40.8 tokens/s |
-| INT4 | 90 MB | 28.27 | 40.0 tokens/s | 46.3 tokens/s |
-
-Perplexity measures how well the model predicts a text, and lower is better. INT8 is nearly free. INT4
-makes this model clearly worse, and small models are known to suffer more from it than large ones, so
-measure before using it. Perplexity is over the first 20,480 tokens of the WikiText-2 test set in
-windows of 512. Speed is the median of three runs with the same prompt as above, on 2026-12-22. To
-reproduce, get `wiki.test.raw` from
-[wikitext-2-raw-v1.zip](https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip):
-
-```bash
-build/release/tensorforge-perplexity --model models/SmolLM2-135M-Instruct --file wiki.test.raw \
-  --max-tokens 20480
-```
-
-Speculative decoding with `--speculate lookup` helps when the answer repeats parts of the prompt, and
-costs nothing measurable when it does not:
-
-| Model | Prompt | Decode, off | Decode, lookup |
-|---|---|---:|---:|
-| SmolLM2-360M | Rename a variable in a function | 25.6 tokens/s | 74.1 tokens/s |
-| SmolLM2-360M | Write a short story | 25.5 tokens/s | 25.5 tokens/s |
-| SmolLM2-135M | Rename a variable in a function | 46.2 tokens/s | 135.6 tokens/s |
-| SmolLM2-135M | Write a short story | 46.0 tokens/s | 48.3 tokens/s |
-
-Median of five runs with 4 threads and BF16 weights on 2026-12-22. The renaming task is close to the
-best case, because the answer is almost a copy. The outputs were identical. Letting the 135M model
-guess for the 360M model gave no gain: its guesses were right 40 to 100 percent of the time, but it
-takes half as long per token as the model it helps.
-
-Decoding reads every weight for every token: 540 MB in F32, 270 MB in BF16. That makes the speed of
-memory its main limit. Prefill reuses each weight across the whole prompt, which is why it is faster per
-token and gains more from extra threads. [LEARNING_NOTES.md](LEARNING_NOTES.md) works through the arithmetic.
+[BENCHMARKS.md](BENCHMARKS.md) has all tables, the commands that reproduce them and what limits each
+number.
 
 ## Research direction
 
@@ -500,7 +392,8 @@ by at least 10 percent in goodput. If it does not, this direction will be droppe
 This is a hypothesis with no hardware results, and the project makes no claim of novelty. In
 simulations on invented stepped latency profiles, joint selection beat the best fixed token budget by
 2 to 3 percent, and the oracle did no better. Measured GPU latency tables will decide.
-[docs/scheduling.md](docs/scheduling.md) has the method, the numbers and their limits. To rerun:
+[RESEARCH.md](RESEARCH.md) fixes the baselines, gates and experiment in advance, and
+[docs/scheduling.md](docs/scheduling.md) has the simulated numbers and their limits. To rerun:
 
 ```bash
 build/release/tensorforge-simulate --profile stepped
@@ -508,19 +401,9 @@ build/release/tensorforge-simulate --profile stepped
 
 ## Roadmap
 
-1. **CPU reference path.** Done.
-2. **Scheduler and simulator.** Done: policies as pure functions, replayed against synthetic
-   workloads.
-3. **CUDA backend.** In progress. All operations are written and await their first GPU run. Next
-   is tuning against cuBLAS and PyTorch.
-4. **Serving.** Done on the CPU: continuous batching, the paged KV cache, the prefix cache and an
-   OpenAI-compatible streaming server with a load generator.
-5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.
-6. **Extensions.** INT8 and INT4 kernels for CUDA, speculative decoding in the server, and
-   multi-GPU execution.
-
-Order and scope may change with measurements. Finished work is listed in
-[CHANGELOG.md](CHANGELOG.md).
+The first run on a GPU comes next: correctness, then kernel timings, then the test that decides whether the
+research question is worth pursuing. [ROADMAP.md](ROADMAP.md) lists the phases, the gate of each and what
+follows.
 
 ## Development
 

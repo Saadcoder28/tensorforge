@@ -42,6 +42,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - Triton versions of the matrix product, attention and RMSNorm kernels, with a benchmark that writes the
   same format as `tensorforge-profile`.
 - Speculative decoding for single requests, with guesses from repeated text or from a smaller model.
+- Roadmap, benchmark record, research plan with stopping rules, interview questions and an outline of the
+  technical report.
 
 ### Changed
 

@@ -371,31 +371,24 @@ With 40 requests, p99 is simply the slowest one. The three seeds disagreed by a 
 at 2 arrivals per second, near the limit of the machine, where small differences in arrival times decide
 whether a queue builds up. Conclusions about schedulers will need far more requests than this.
 
+## 22. The same kernels in Triton
+
+In CUDA the programmer places data: this goes to shared memory, that stays in registers, and a barrier
+separates them. In Triton (`triton_kernels/kernels.py`) a program handles one tile. It loads `x` and `w`
+as small matrices, calls `tl.dot` and stores the result, and the compiler does the placing.
+
+- **What it takes away:** barriers, index arithmetic within a tile, and warps.
+- **What it leaves:** the tile sizes, the order in which tiles are visited, and the running softmax.
+  Those are the algorithm, and they look the same in both versions.
+- **What it adds:** tensor cores. By default `tl.dot` rounds F32 inputs to TF32, which keeps 10 bits
+  after the point instead of 23. Compare speeds only between equal precisions.
+
+Compiled for `sm_89`, the F32 product becomes 1024 `fma` instructions and the BF16 one 16 `mma`
+instructions. Which is faster, and by how much, has not been measured.
+
 ## Questions to practise
 
-1. Decoding is slower per token than prefill on the same hardware. Why, and what are three remedies?
-2. Halve the weight precision. What happens to decode speed? To prefill speed?
-3. Why can the compiler not vectorize a simple dot-product loop at `-O3`?
-4. The cache layout puts position first. Which access pattern does that hurt?
-5. Greedy output differs from a reference after 40 tokens. How do you find the cause?
-6. What breaks if the KV cache length advances at the start of `forward`?
-7. When is `top_p` applied relative to temperature, and does the order matter?
-8. Why can a fixed token budget come within a few percent of an oracle, and when would it not?
-9. Your simulator says 3 percent and the paper needs 10. What do you measure next?
-10. Why does goodput fall, rather than level off, when arrivals exceed capacity?
-11. How large should a cache block be? What gets worse at 1 token, and at 1,024?
-12. A client disconnects while its request is in the running batch. When are its blocks safe to reuse?
-13. Why does an 8 x 8 register tile need fewer shared-memory reads than 64 separate dot products?
-14. Remove the second `__syncthreads()` in `linear_tiled`. What goes wrong, and why only sometimes?
-15. One request is decoding. Which matrix kernel should run, and what changes at 64 requests?
-16. Eight warps each hold a partial softmax. What must each one share so that the block can combine them?
-17. Why does timing only the matrix products overstate the gain from choosing kernels?
-18. Two identical prompts arrive at the same moment. Does the second one benefit? Should it?
-19. Why evict leaves of the prefix tree and never inner nodes?
-20. One client reads its stream very slowly. What fills up, in which order, and what bounds it?
-21. Why does the server refuse the `logprobs` parameter instead of ignoring it?
-22. When is tiled attention slower than one row at a time? How would you find the crossover?
-23. Tokens per second went up and goodput went to zero. Explain it to a product manager.
+They moved to [docs/INTERVIEW_PREP.md](docs/INTERVIEW_PREP.md), with short answers.
 
 ## Build it yourself
 
