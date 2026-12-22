@@ -11,6 +11,7 @@ if(NOT GTest_FOUND)
 endif()
 
 add_executable(tensorforge_tests
+  attention_profile_test.cpp
   backend_test.cpp
   cuda_kernels_test.cpp
   engine_test.cpp
@@ -83,6 +84,11 @@ add_test(NAME cli_profiles
   COMMAND tensorforge-profile --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
           --max-rows 64 --rounds 1 --kernels tiled)
 set_tests_properties(cli_profiles PROPERTIES PASS_REGULAR_EXPRESSION "\ntiled,[0-9]+,[0-9]+")
+add_test(NAME cli_profiles_attention
+  COMMAND tensorforge-profile --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
+          --op attention --rows 1,4 --rounds 1)
+set_tests_properties(cli_profiles_attention PROPERTIES
+  PASS_REGULAR_EXPRESSION ",4,1,4096,[0-9.]+,")
 add_test(NAME cli_simulates_a_measured_profile
   COMMAND tensorforge-simulate --requests 20 --seeds 1 --rates 0.5
           --profile-file ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/linear_profile.csv)

@@ -2,34 +2,19 @@
 
 #include <algorithm>
 #include <charconv>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <utility>
 
+#include "sched/sampling.h"
 #include "tensorforge/error.h"
 
 namespace tensorforge::sched {
 namespace {
 
 constexpr std::string_view kHeader = "kernel,in_dim,out_dim,calls,rows,median_us,p10_us,p90_us";
-
-// Seconds that `calls` consecutive calls take, including the wait for the device.
-double time_calls(Backend& backend, const Tensor& x, const Tensor& weight, const Tensor& out,
-                  std::int64_t calls) {
-  backend.synchronize();
-  const auto start = std::chrono::steady_clock::now();
-  for (std::int64_t i = 0; i < calls; ++i) backend.linear(x, weight, out);
-  backend.synchronize();
-  return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-}
-
-// The nearest sample to a quantile of an ascending list.
-double quantile(const std::vector<double>& sorted, double q) {
-  return sorted[static_cast<std::size_t>(std::lround(q * static_cast<double>(sorted.size() - 1)))];
-}
 
 // Ordinary values, so that no kernel meets zeros or denormals that it might treat specially.
 Tensor filled_matrix(Backend& backend, std::int64_t rows, std::int64_t columns) {
@@ -106,24 +91,9 @@ std::vector<LinearTiming> measure_linear(Backend& backend, std::span<const Linea
                                          std::span<const std::int64_t> rows,
                                          const MeasureOptions& options) {
   check(!shapes.empty() && !rows.empty(), "measure_linear: nothing to measure");
-  check(options.rounds > 0, "measure_linear: needs at least one round");
   std::vector<std::string> kernels = options.kernels;
   if (kernels.empty()) {
     for (std::string_view name : backend.variants(Op::kLinear)) kernels.emplace_back(name);
-  }
-
-  struct Point {
-    std::size_t kernel;
-    std::size_t shape;
-    std::int64_t rows;
-    std::int64_t calls = 1;  // Per sample.
-    std::vector<double> samples = {};
-  };
-  std::vector<Point> points;
-  for (std::size_t kernel = 0; kernel < kernels.size(); ++kernel) {
-    for (std::size_t shape = 0; shape < shapes.size(); ++shape) {
-      for (std::int64_t count : rows) points.push_back({kernel, shape, count});
-    }
   }
 
   const std::int64_t max_rows = *std::max_element(rows.begin(), rows.end());
@@ -137,31 +107,25 @@ std::vector<LinearTiming> measure_linear(Backend& backend, std::span<const Linea
                         backend.allocate(DType::kF32, {max_rows, shape.out_dim})});
   }
 
-  // Round 0 warms up and finds how many calls make a sample. It is not recorded.
-  for (int round = 0; round <= options.rounds; ++round) {
-    for (Point& point : points) {
-      const Operands& o = operands[point.shape];
-      backend.select_variant(Op::kLinear, kernels[point.kernel]);
-      const auto sample = [&] {
-        return time_calls(backend, o.x.slice(0, point.rows), o.weight, o.out.slice(0, point.rows),
-                          point.calls);
-      };
-      if (round == 0) {
-        while (sample() < options.sample_seconds) point.calls *= 2;
-      } else {
-        point.samples.push_back(sample() / static_cast<double>(point.calls));
+  std::vector<LinearTiming> timings;
+  std::vector<SamplePoint> points;
+  for (const std::string& kernel : kernels) {
+    for (std::size_t shape = 0; shape < shapes.size(); ++shape) {
+      for (std::int64_t count : rows) {
+        timings.push_back({kernel, shapes[shape], count});
+        const Operands& o = operands[shape];
+        points.push_back({[&backend, kernel] { backend.select_variant(Op::kLinear, kernel); },
+                          [&backend, x = o.x.slice(0, count), weight = o.weight,
+                           out = o.out.slice(0, count)] { backend.linear(x, weight, out); }});
       }
     }
-    if (round > 0 && options.on_round) options.on_round(round);
   }
+  const std::vector<Quantiles> quantiles = sample_points(backend, points, options);
   backend.select_variant(Op::kLinear, backend.variants(Op::kLinear).front());
-
-  std::vector<LinearTiming> timings;
-  for (Point& point : points) {
-    std::sort(point.samples.begin(), point.samples.end());
-    timings.push_back({kernels[point.kernel], shapes[point.shape], point.rows,
-                       quantile(point.samples, 0.5), quantile(point.samples, 0.1),
-                       quantile(point.samples, 0.9)});
+  for (std::size_t i = 0; i < timings.size(); ++i) {
+    timings[i].median = quantiles[i].median;
+    timings[i].p10 = quantiles[i].p10;
+    timings[i].p90 = quantiles[i].p90;
   }
   return timings;
 }

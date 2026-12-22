@@ -46,8 +46,10 @@ add_library(tensorforge
   src/safetensors.cpp
   src/sampler.cpp
   src/sched/latency_model.cpp
+  src/sched/attention_profile.cpp
   src/sched/linear_profile.cpp
   src/sched/planner.cpp
+  src/sched/sampling.cpp
   src/sched/simulator.cpp
   src/server/api.cpp
   src/server/http.cpp
@@ -58,7 +60,7 @@ add_library(tensorforge
   src/tokenizer.cpp
   src/unicode.cpp
 )
-target_include_directories(tensorforge PUBLIC include)
+target_include_directories(tensorforge PUBLIC include PRIVATE src)
 target_link_libraries(tensorforge PUBLIC Threads::Threads)
 tensorforge_set_flags(tensorforge)
 # The vector helpers in this file are internal to it, so how they cross an ABI boundary is moot.
@@ -67,7 +69,6 @@ set_source_files_properties(src/cpu/linear.cpp PROPERTIES COMPILE_OPTIONS -Wno-p
 if(TENSORFORGE_CUDA)
   target_sources(tensorforge PRIVATE src/cuda/attention_layout.cpp src/cuda/cuda_backend.cpp
                                      src/cuda/kernels.cu)
-  target_include_directories(tensorforge PRIVATE src)
   target_compile_definitions(tensorforge PRIVATE TENSORFORGE_HAS_CUDA)
   target_link_libraries(tensorforge PRIVATE CUDA::cudart_static CUDA::cublas)
 endif()

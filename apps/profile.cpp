@@ -1,14 +1,17 @@
-// Measures the matrix kernels of a backend on the shapes of a model. See --help.
+// Measures the matrix or attention kernels of a backend on the shapes of a model. See --help.
 
 #include <algorithm>
 #include <charconv>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "tensorforge/make_backend.h"
+#include "tensorforge/sched/attention_profile.h"
 #include "tensorforge/sched/linear_profile.h"
 
 namespace {
@@ -19,12 +22,17 @@ constexpr const char* kUsage = R"(Usage: tensorforge-profile --model DIR [option
 
   --model DIR      Directory with a config.json. No weights are needed
   --device NAME    cpu (default) or cuda
+  --op NAME        linear (default): the matrix products of all layers
+                   attention: one layer's attention, for decoding batches and prompt chunks
   --kernels A,B    Default: every variant of the device
   --max-rows N     Largest batch. Default 2048
+  --rows A,B       Only these row counts instead, at least two for linear. For use under a
+                   profiler
   --rounds N       Samples per point. Default 15
   --threads N      For the cpu device. Default 0 (one per hardware thread)
 
-Prints CSV that tensorforge-simulate --profile-file reads, and a summary to stderr.
+Prints CSV, and for linear a summary to stderr. tensorforge-simulate --profile-file reads the CSV of
+linear.
 )";
 
 int parse(std::string_view option, std::string_view text) {
@@ -35,9 +43,21 @@ int parse(std::string_view option, std::string_view text) {
   return value;
 }
 
+std::vector<std::string> split(const std::string& list) {
+  std::vector<std::string> parts;
+  for (std::size_t begin = 0; begin <= list.size();) {
+    const std::size_t end = std::min(list.find(',', begin), list.size());
+    parts.push_back(list.substr(begin, end - begin));
+    begin = end + 1;
+  }
+  return parts;
+}
+
 int run(int argc, char** argv) {
   std::string directory;
   std::string device = "cpu";
+  std::string op = "linear";
+  std::vector<std::int64_t> rows;
   int max_rows = 2048;
   int threads = 0;
   sched::MeasureOptions options;
@@ -54,10 +74,14 @@ int run(int argc, char** argv) {
     } else if (option == "--device") {
       device = value;
     } else if (option == "--kernels") {
-      for (std::size_t begin = 0; begin <= value.size();) {
-        const std::size_t end = std::min(value.find(',', begin), value.size());
-        options.kernels.push_back(value.substr(begin, end - begin));
-        begin = end + 1;
+      options.kernels = split(value);
+    } else if (option == "--op") {
+      check(value == "linear" || value == "attention", "unknown operation " + value);
+      op = value;
+    } else if (option == "--rows") {
+      for (const std::string& part : split(value)) {
+        rows.push_back(parse(option, part));
+        check(rows.back() > 0, "--rows: must be positive");
       }
     } else if (option == "--max-rows") {
       max_rows = parse(option, value);
@@ -73,11 +97,24 @@ int run(int argc, char** argv) {
 
   const ModelConfig config = ModelConfig::from_file(directory + "/config.json");
   const auto backend = make_backend(device, threads);
-  const auto shapes = sched::linear_shapes(config);
-  const auto rows = sched::profile_rows(max_rows);
   options.on_round = [&](int round) {
     std::fprintf(stderr, "\rround %d of %d", round, options.rounds);
   };
+  if (op == "attention") {
+    std::vector<sched::AttentionLoad> loads = sched::attention_loads();
+    std::erase_if(loads, [&](const sched::AttentionLoad& load) {
+      const std::int64_t count = load.sequences * load.rows;
+      return rows.empty() ? count > max_rows : std::ranges::count(rows, count) == 0;
+    });
+    const auto timings = sched::measure_attention(*backend, config, loads, options);
+    std::fprintf(stderr, "\n");
+    std::printf("# device %s, %d rounds\n%s", device.c_str(), options.rounds,
+                sched::to_csv(timings).c_str());
+    return 0;
+  }
+
+  const auto shapes = sched::linear_shapes(config);
+  if (rows.empty()) rows = sched::profile_rows(max_rows);
   const auto timings = sched::measure_linear(*backend, shapes, rows, options);
   std::fprintf(stderr, "\n");
   std::printf("# device %s, %d rounds\n%s", device.c_str(), options.rounds,
