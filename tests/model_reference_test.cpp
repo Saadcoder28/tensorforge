@@ -59,7 +59,8 @@ TEST(ModelReferenceTest, TokensLogitsAndGreedyTextMatchTransformers) {
     while (!greedy.empty() && std::count(eos.begin(), eos.end(), greedy.back()) > 0) {
       greedy.pop_back();
     }
-    EXPECT_EQ(generate(model, tokens, {.max_new_tokens = 32}).tokens, greedy);
+    const std::int64_t new_tokens = test_case.at("new_tokens").as_int();
+    EXPECT_EQ(generate(model, tokens, {.max_new_tokens = new_tokens}).tokens, greedy);
     ++index;
   }
   std::printf("largest logit difference: %g\n", static_cast<double>(largest));

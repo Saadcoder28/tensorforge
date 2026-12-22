@@ -1,0 +1,238 @@
+// Compares scheduling policies in simulation. See --help.
+//
+// The built-in latency profiles are invented. They test the scheduler's logic and show how a result
+// would look; they say nothing about real hardware until measured tables replace them.
+
+#include <charconv>
+#include <cmath>
+#include <cstdio>
+#include <exception>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+#include "tensorforge/error.h"
+#include "tensorforge/sched/simulator.h"
+#include "tensorforge/thread_pool.h"
+
+namespace {
+
+using namespace tensorforge;
+using namespace tensorforge::sched;
+
+constexpr const char* kUsage = R"(Usage: tensorforge-simulate [options]
+
+  --profile NAME   stepped: three kernels with different tile sizes and set-up costs (default)
+                   dips:    as stepped, but batches off the 64-row grid also cost 5 ms more, so
+                            a larger batch can be faster than a smaller one
+                   smooth:  one kernel without steps, where no policy should gain from them
+  --requests N     Requests per run. Default 600
+  --seeds N        Workloads per rate. Default 5
+  --noise X        Spread of iteration times. Default 0.03
+
+Prints CSV to stdout: one row per policy and arrival rate, averaged over the seeds. Prints the best
+goodput of each policy over all rates to stderr.
+)";
+
+struct Profile {
+  std::vector<std::string> kernels;
+  LatencyFunction seconds;
+};
+
+double tiled(std::int64_t rows, std::int64_t tile, double per_row) {
+  return static_cast<double>((rows + tile - 1) / tile * tile) * per_row;
+}
+
+Profile make_profile(std::string_view name) {
+  // Reading the weights once costs `weights` however many rows share them. Attention then reads
+  // each cached token of the batch.
+  constexpr double kWeights = 8e-3;
+  constexpr double kPerContextToken = 1e-7;
+  const auto shared = [](const Load& load) {
+    return kWeights + kPerContextToken * static_cast<double>(load.context);
+  };
+  if (name == "stepped" || name == "dips") {
+    const double misaligned = name == "dips" ? 5e-3 : 0.0;
+    return {{"small", "tile64", "tile256"},
+            [shared, misaligned](std::size_t kernel, const Load& load) {
+              if (kernel == 0) return shared(load) + tiled(load.rows, 1, 1.6e-4);
+              const double penalty = load.rows % 64 == 0 ? 0.0 : misaligned;
+              if (kernel == 1) return shared(load) + penalty + 1e-3 + tiled(load.rows, 64, 1.0e-4);
+              return shared(load) + penalty + 2e-3 + tiled(load.rows, 256, 0.7e-4);
+            }};
+  }
+  check(name == "smooth", "unknown profile " + std::string(name));
+  return {{"smooth"}, [shared](std::size_t, const Load& load) {
+            return shared(load) + tiled(load.rows, 1, 1.0e-4);
+          }};
+}
+
+struct Contender {
+  std::string name;
+  SimulationOptions options;
+  const LatencyModel* chunk_model;
+  const LatencyModel* kernel_model;
+};
+
+// Mean over `seeds` runs. Every policy sees the same workloads and the same noise.
+SimulationResult average(const Contender& contender, double rate, std::int64_t requests, int seeds,
+                         const LatencyFunction& truth) {
+  SimulationResult mean;
+  const double share = 1.0 / seeds;
+  for (int seed = 0; seed < seeds; ++seed) {
+    const auto workload = make_workload({.requests = requests,
+                                         .rate = rate,
+                                         .prompt_sigma = 0.8,
+                                         .output_sigma = 0.6,
+                                         .seed = static_cast<std::uint64_t>(seed)});
+    SimulationOptions options = contender.options;
+    options.noise_seed = static_cast<std::uint64_t>(seed) + 1000;
+    const SimulationResult result =
+        simulate(workload, options, truth, *contender.chunk_model, *contender.kernel_model);
+    mean.goodput += share * result.goodput;
+    mean.first_token.p50 += share * result.first_token.p50;
+    mean.first_token.p99 += share * result.first_token.p99;
+    mean.token_interval.p50 += share * result.token_interval.p50;
+    mean.token_interval.p99 += share * result.token_interval.p99;
+    mean.mean_prediction_error += share * result.mean_prediction_error;
+  }
+  return mean;
+}
+
+template <typename T>
+T parse_value(std::string_view option, const std::string& text) {
+  T value{};
+  if constexpr (std::is_floating_point_v<T>) {
+    std::size_t used = 0;
+    try {
+      value = static_cast<T>(std::stod(text, &used));
+    } catch (const std::exception&) {
+    }
+    check(used > 0 && used == text.size() && std::isfinite(value) && value >= 0,
+          std::string(option) + ": invalid value " + text);
+  } else {
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    check(error == std::errc() && end == text.data() + text.size() && value > 0,
+          std::string(option) + ": invalid value " + text);
+  }
+  return value;
+}
+
+int run(int argc, char** argv) {
+  std::string profile_name = "stepped";
+  std::int64_t requests = 600;
+  int seeds = 5;
+  double noise = 0.03;
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view option = argv[i];
+    if (option == "--help" || option == "-h") {
+      std::cout << kUsage;
+      return 0;
+    }
+    check(i + 1 < argc, "unknown option or missing value: " + std::string(option));
+    const std::string value = argv[++i];
+    if (option == "--profile") {
+      profile_name = value;
+    } else if (option == "--requests") {
+      requests = parse_value<std::int64_t>(option, value);
+    } else if (option == "--seeds") {
+      seeds = parse_value<int>(option, value);
+    } else if (option == "--noise") {
+      noise = parse_value<double>(option, value);
+    } else {
+      throw Error("unknown option " + std::string(option));
+    }
+  }
+
+  // The planner's table samples the profile the way a benchmark run would: around every multiple
+  // of 64 rows, where steps show, and at the small sizes that decoding alone produces.
+  const Profile profile = make_profile(profile_name);
+  std::vector<std::int64_t> rows = {1, 2, 4, 8, 16, 32, 48, 63};
+  for (std::int64_t edge = 64; edge <= 2048; edge += 64) {
+    rows.push_back(edge);
+    rows.push_back(edge + 1);
+  }
+  const std::vector<std::int64_t> context = {0, 25'000, 50'000, 100'000};
+  const LatencyTable table(profile.kernels, rows, context, profile.seconds);
+  const LatencyTable monotone = table.running_maximum();
+  const LinearModel linear(table, context);
+  // Every row count is measured, and the noise is known too.
+  std::vector<std::int64_t> every_row(2048);
+  for (std::size_t i = 0; i < every_row.size(); ++i) {
+    every_row[i] = static_cast<std::int64_t>(i) + 1;
+  }
+  const LatencyTable exact(profile.kernels, every_row, context, profile.seconds);
+
+  SimulationOptions base{
+      .cache_tokens = 60'000, .first_token_target = 1.0, .token_target = 0.03, .noise = noise};
+  std::vector<Contender> contenders;
+  const auto add = [&](std::string name, Policy policy, const LatencyModel& chunk,
+                       const LatencyModel& kernel, bool reveal = false) {
+    SimulationOptions options = base;
+    options.policy = policy;
+    options.reveal_noise = reveal;
+    contenders.push_back({std::move(name), options, &chunk, &kernel});
+  };
+  // Fixed budgets are reported one by one. The "tuned" baseline is the best of them at each rate.
+  for (std::int64_t budget : {100, 200, 300, 400, 600, 800, 1200}) {
+    for (std::int64_t alignment : {1, 64}) {
+      add((alignment == 1 ? "fixed-" : "fixed64-") + std::to_string(budget),
+          {.chunk = ChunkRule::kFixedBudget,
+           .kernel = KernelRule::kFastest,
+           .token_budget = budget,
+           .alignment = alignment},
+          table, table);
+    }
+  }
+  add("linear", {.kernel = KernelRule::kFastest}, linear, table);
+  add("linear64", {.kernel = KernelRule::kFastest, .alignment = 64}, linear, table);
+  add("monotone-table", {.kernel = KernelRule::kFastest}, monotone, table);
+  add("one-kernel", {.kernel = KernelRule::kFirst}, table, table);
+  add("joint-no-padding", {.padding = false}, table, table);
+  add("joint", {}, table, table);
+  add("oracle", {}, exact, exact, /*reveal=*/true);
+
+  const std::vector<double> rates = {4, 5, 6, 6.5, 7, 7.5, 8, 9};
+  std::vector<SimulationResult> results(rates.size() * contenders.size());
+  ThreadPool pool;
+  pool.parallel_for(
+      0, static_cast<std::int64_t>(results.size()), 1, [&](std::int64_t begin, std::int64_t end) {
+        for (auto i = static_cast<std::size_t>(begin); i < static_cast<std::size_t>(end); ++i) {
+          results[i] = average(contenders[i % contenders.size()], rates[i / contenders.size()],
+                               requests, seeds, profile.seconds);
+        }
+      });
+
+  std::printf(
+      "policy,rate,goodput,ttft_p50_ms,ttft_p99_ms,itl_p50_ms,itl_p99_ms,prediction_error\n");
+  std::vector<std::size_t> best(contenders.size());  // Index into results, per policy.
+  for (std::size_t i = 0; i < results.size(); ++i) {
+    const std::size_t policy = i % contenders.size();
+    const SimulationResult& r = results[i];
+    if (i < contenders.size() || r.goodput > results[best[policy]].goodput) best[policy] = i;
+    std::printf("%s,%.1f,%.3f,%.1f,%.1f,%.2f,%.2f,%.4f\n", contenders[policy].name.c_str(),
+                rates[i / contenders.size()], r.goodput, 1e3 * r.first_token.p50,
+                1e3 * r.first_token.p99, 1e3 * r.token_interval.p50, 1e3 * r.token_interval.p99,
+                r.mean_prediction_error);
+  }
+  std::fprintf(stderr, "best goodput over all rates, invented profile \"%s\"\n",
+               profile_name.c_str());
+  for (std::size_t policy = 0; policy < contenders.size(); ++policy) {
+    std::fprintf(stderr, "  %-18s %6.3f requests/s at rate %.1f\n", contenders[policy].name.c_str(),
+                 results[best[policy]].goodput, rates[best[policy] / contenders.size()]);
+  }
+  return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    return run(argc, argv);
+  } catch (const std::exception& error) {
+    std::cerr << "error: " << error.what() << "\n";
+    return 1;
+  }
+}

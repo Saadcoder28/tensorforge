@@ -13,8 +13,9 @@ The project is building toward GPU serving in which the scheduler chooses the ba
 together, from measured latency. Today it runs on the CPU. That path matches Hugging Face
 Transformers and will be the reference that the CUDA kernels are tested against.
 
-> **Status: early development.** The CPU path works and is tested. There is no GPU code, batching or
-> server yet. See [Project status](#project-status).
+> **Status: early development.** The CPU path works and is tested, and scheduling policies run in
+> simulation. There is no GPU code, batched execution or server yet. See
+> [Project status](#project-status).
 
 **Contents:**
 [Status](#project-status) ·
@@ -39,10 +40,10 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Checkpoint loading | Tested | Memory-mapped safetensors in F32, F16 and BF16 |
 | Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
 | Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
-| Scheduler and workload simulator | Next | Can be developed and tested without a GPU |
+| Iteration planner and workload simulator | Tested | Evaluated on invented latency profiles only. The engine does not use the planner yet. |
 | CUDA and Triton kernels | Planned | Includes tiled, FlashAttention-style attention |
 | Batching, paged KV cache, server, Python bindings | Planned | One sequence runs at a time today |
-| Joint batch and kernel selection | Planned research | See [Research direction](#research-direction) |
+| Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
 
 "Tested" means covered by the automated suite that CI runs on Linux and macOS.
 
@@ -226,7 +227,8 @@ The main design choices are:
 | `include/tensorforge/` | Public headers |
 | `src/` | Model, generation, tokenizer and file readers |
 | `src/cpu/` | CPU backend and kernels |
-| `apps/` | `tensorforge-generate` |
+| `src/sched/` | Latency models, iteration planner and simulator |
+| `apps/` | `tensorforge-generate` and `tensorforge-simulate` |
 | `tests/` | GoogleTest suite and committed reference data |
 | `tools/` | Model download and reference data generators |
 | `docs/adr/` | Architecture decision records |
@@ -244,7 +246,8 @@ Expected values come from PyTorch and Transformers, not from TensorForge's own o
 | Pretrained model | SmolLM2-135M-Instruct against Transformers, run on request |
 
 For the pretrained model, token ids and 32 greedy tokens matched for all five prompts, the longest
-being several hundred tokens. The largest logit difference was 6.4e-5 (x86-64 Linux, 2026-12-21).
+being several hundred tokens. The largest logit difference was 6.4e-5. Twenty more prompts matched for
+up to 256 greedy tokens each (x86-64 Linux, 2026-12-21).
 
 All reference data except the pretrained model's is committed, so the default suite needs neither
 Python nor a model download. To run the pretrained comparison:
@@ -254,6 +257,9 @@ python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
 .venv/bin/python tools/make_model_reference.py models/SmolLM2-135M-Instruct
 TENSORFORGE_MODEL_DIR=models/SmolLM2-135M-Instruct ctest --preset release -R ModelReference
 ```
+
+Pass `--extended` to `make_model_reference.py` to include the twenty longer generations. The test
+then takes a few minutes.
 
 ## Performance
 
@@ -295,12 +301,19 @@ model from kernel timings and search both choices together under latency targets
 **Stopping rule:** an oracle scheduler with perfect cost knowledge must first beat the best baseline
 by at least 10 percent in goodput. If it does not, this direction will be dropped.
 
-This is a hypothesis. It has no results yet, and the project makes no claim of novelty.
+This is a hypothesis with no hardware results, and the project makes no claim of novelty. In
+simulations on invented stepped latency profiles, joint selection beat the best fixed token budget by
+2 to 3 percent, and the oracle did no better. Measured GPU latency tables will decide.
+[docs/scheduling.md](docs/scheduling.md) has the method, the numbers and their limits. To rerun:
+
+```bash
+build/release/tensorforge-simulate --profile stepped
+```
 
 ## Roadmap
 
 1. **CPU reference path.** Done.
-2. **Scheduler and simulator.** Scheduling policies as testable functions, replayed against synthetic
+2. **Scheduler and simulator.** Done: policies as pure functions, replayed against synthetic
    workloads.
 3. **CUDA backend.** Matrix multiplication, normalization, RoPE and tiled attention, each checked
    against the CPU path and compared with PyTorch and cuBLAS.
@@ -343,6 +356,7 @@ Bug reports and focused pull requests are welcome. For larger changes, open an i
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): layers, data layout, ownership and current limits
 - [LEARNING_NOTES.md](LEARNING_NOTES.md): the concepts behind each component, with exercises
+- [docs/scheduling.md](docs/scheduling.md): the planner, the simulator and first findings
 - [docs/adr](docs/adr): architecture decision records
 - [CHANGELOG.md](CHANGELOG.md): notable changes
 

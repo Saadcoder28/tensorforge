@@ -1,4 +1,4 @@
-# Learning notes: the CPU reference path
+# Learning notes
 
 How each part works, why it is built this way, and what to be able to explain without the code open.
 Measurements are from one 4-thread cloud VM (Intel Xeon with AVX-512, GCC 13, `release` preset, shared
@@ -160,6 +160,39 @@ on Apple silicon.
 - **A second compiler.** Clang rejected a JSON class that GCC accepted, because a type was used before
   it was complete.
 
+## 14. Scheduling prefill and decoding together
+
+Decoding leaves compute idle, because it waits for memory (section 3). Prompt tokens can use that
+compute if they share an iteration with the decodes. The price is a longer iteration, which every
+decoding user feels. Chunked prefill splits long prompts so that the price stays bounded, and the
+scheduler picks the chunk (`src/sched/planner.cpp`).
+
+- **Slack.** Token `n` of a request is due at `first_token + n * target`. A request that ran ahead can
+  spend the saved time later. The tightest slack in the batch is the deadline for the iteration.
+- **Steps.** A kernel that works on 64-row tiles takes as long for 65 rows as for 128. Rows 66 to 128
+  are nearly free, so the best chunk sits just below a step.
+- **Why scan instead of binary search?** Binary search assumes that a bigger batch is never faster.
+  Kernel switches and misaligned sizes can break that.
+- **Starvation.** If decodes are always late, a pure deadline rule never admits prompt tokens. After 16
+  such iterations one small chunk goes through anyway.
+- **Pure function.** With no clock or device inside, a decision depends only on its arguments. That is
+  why thousands of random states can be tested in milliseconds, and why a simulator can use the real
+  policy code.
+
+## 15. Simulating a server
+
+- **Open loop.** Requests arrive on their own schedule. A closed loop, where each user waits for an
+  answer before asking again, slows its own arrivals down when the server struggles and hides the tail.
+- **Goodput, not throughput.** Past saturation a server can stay busy while almost every answer is too
+  late. In the simulations goodput collapses once arrivals exceed capacity, although the engine
+  processes tokens at full speed.
+- **Paired comparisons.** Every policy gets the same requests and the same noise, so differences come
+  from the policy.
+- **Controls.** The `smooth` profile has no steps to exploit. If the joint policy had won there, the
+  simulator would have been wrong.
+
+The first results are sobering, and worth being able to explain: see `docs/scheduling.md`.
+
 ## Questions to practise
 
 1. Decoding is slower per token than prefill on the same hardware. Why, and what are three remedies?
@@ -169,6 +202,9 @@ on Apple silicon.
 5. Greedy output differs from a reference after 40 tokens. How do you find the cause?
 6. What breaks if the KV cache length advances at the start of `forward`?
 7. When is `top_p` applied relative to temperature, and does the order matter?
+8. Why can a fixed token budget come within a few percent of an oracle, and when would it not?
+9. Your simulator says 3 percent and the paper needs 10. What do you measure next?
+10. Why does goodput fall, rather than level off, when arrivals exceed capacity?
 
 ## Build it yourself
 

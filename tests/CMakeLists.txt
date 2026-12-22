@@ -18,8 +18,10 @@ add_executable(tensorforge_tests
   kernels_test.cpp
   llama_test.cpp
   model_reference_test.cpp
+  planner_test.cpp
   safetensors_test.cpp
   sampler_test.cpp
+  simulator_test.cpp
   tensor_test.cpp
   thread_pool_test.cpp
   tokenizer_test.cpp
@@ -41,3 +43,5 @@ set_tests_properties(cli_generates PROPERTIES PASS_REGULAR_EXPRESSION "generated
 add_test(NAME cli_rejects_unknown_option COMMAND tensorforge-generate --bogus)
 set_tests_properties(cli_rejects_unknown_option PROPERTIES
   PASS_REGULAR_EXPRESSION "error: unknown option --bogus")
+add_test(NAME cli_simulates COMMAND tensorforge-simulate --requests 20 --seeds 1)
+set_tests_properties(cli_simulates PROPERTIES PASS_REGULAR_EXPRESSION "oracle,9.0")
