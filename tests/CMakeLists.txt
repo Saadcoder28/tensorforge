@@ -12,6 +12,7 @@ endif()
 
 add_executable(tensorforge_tests
   backend_test.cpp
+  engine_test.cpp
   generator_test.cpp
   json_test.cpp
   kernels_reference_test.cpp

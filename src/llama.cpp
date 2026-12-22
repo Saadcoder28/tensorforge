@@ -83,7 +83,8 @@ Tensor LlamaModel::forward(std::span<const SequenceInput> batch) const {
     }
     check(input.cache->try_reserve(past + rows), "forward: the KV cache is full");
     for (std::int64_t i = 0; i < rows; ++i) {
-      if (input.logits == Logits::kEveryPosition || i + 1 == rows) {
+      const bool last = input.logits == Logits::kLastPosition && i + 1 == rows;
+      if (last || input.logits == Logits::kEveryPosition) {
         logit_rows.push_back(static_cast<std::int32_t>(tokens.size()));
       }
       tokens.push_back(input.tokens[static_cast<std::size_t>(i)]);

@@ -11,7 +11,7 @@
 
 namespace tensorforge {
 
-enum class Logits : std::uint8_t { kLastPosition, kEveryPosition };
+enum class Logits : std::uint8_t { kNone, kLastPosition, kEveryPosition };
 
 // The new tokens of one sequence, to run at the positions that follow its cache.
 struct SequenceInput {
@@ -31,10 +31,10 @@ class LlamaModel {
   Backend& backend() const { return *backend_; }
 
   // Runs new tokens for a batch of sequences in one pass and appends them to the caches. Returns
-  // logits [rows, vocab_size] on the backend's device: for each sequence in order, one row, or one
-  // per token. Prefill, chunked prefill and decoding are all this call with different token counts,
-  // and one batch can mix them. All caches must share a pool. Takes the blocks it needs from the
-  // pool, and throws before running anything if there are too few.
+  // logits [rows, vocab_size] on the backend's device: for each sequence in order, no row, one row,
+  // or one per token. Prefill, chunked prefill and decoding are all this call with different token
+  // counts, and one batch can mix them. All caches must share a pool. Takes the blocks it needs
+  // from the pool, and throws before running anything if there are too few.
   Tensor forward(std::span<const SequenceInput> batch) const;
   Tensor forward(std::span<const std::int32_t> tokens, SequenceCache& cache,
                  Logits logits = Logits::kLastPosition) const;

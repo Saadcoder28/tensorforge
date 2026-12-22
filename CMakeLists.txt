@@ -23,6 +23,7 @@ add_library(tensorforge
   src/cpu/cpu_backend.cpp
   src/cpu/linear.cpp
   src/cpu/transformer_ops.cpp
+  src/engine.cpp
   src/generator.cpp
   src/json.cpp
   src/kv_cache.cpp
