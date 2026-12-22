@@ -304,6 +304,23 @@ A planted bug that did not cancel abandoned requests passed the first version of
 allowed 200 iterations, but the test model's context of 128 tokens ends every request before that. It
 now allows 100.
 
+## 20. Attention for long prompts on a GPU
+
+In a prompt of 512 tokens, query rows 480 to 511 all need keys 0 to 479. Computing each row alone reads
+those keys 32 times. The tiled kernel reads them once into shared memory and lets 32 rows use them. This
+is the same argument as for matrix products in section 17, because scores *are* a matrix product, with a
+softmax in the middle.
+
+- **The softmax must work piecewise.** Each row keeps its largest score so far, the sum of weights
+  relative to it, and the weighted sum of values. A larger score scales the old sums down.
+- **Each row sees one position more than the row before it.** Hidden positions get a score of minus
+  infinity, so their weight is exactly zero.
+- **Zero times NaN is NaN.** Shared memory starts with arbitrary bits, so unused slots must be cleared even
+  though their weight is zero. The emulation starts with zeros and hid this, so one test now leaves NaN
+  behind on purpose.
+- **An array in the source need not be in registers.** Registers have no addresses, so an index that the
+  compiler cannot resolve forces the array into slow memory. `ptxas -v` shows it as a stack frame.
+
 ## Questions to practise
 
 1. Decoding is slower per token than prefill on the same hardware. Why, and what are three remedies?
@@ -327,6 +344,7 @@ now allows 100.
 19. Why evict leaves of the prefix tree and never inner nodes?
 20. One client reads its stream very slowly. What fills up, in which order, and what bounds it?
 21. Why does the server refuse the `stop` parameter instead of ignoring it?
+22. When is tiled attention slower than one row at a time? How would you find the crossover?
 
 ## Build it yourself
 

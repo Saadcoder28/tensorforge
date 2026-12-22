@@ -7,7 +7,9 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -118,22 +120,57 @@ inline void check_rope(Backend& backend) {
   });
 }
 
-// Sequences with contexts shorter and longer than the number of warps, in shuffled blocks.
+// Decoding rows and prompts of several lengths, with contexts on both sides of the number of warps
+// and of the tile size, in shuffled blocks, with every kernel.
 inline void check_attention(Backend& backend) {
   constexpr std::int64_t kBlockTokens = 3;
-  const std::vector<std::int32_t> a = {7, 2, 9, 0, 11, 4};
-  const std::vector<std::int32_t> b = {5};
-  const std::vector<std::int32_t> c = {1, 8, 3, 6};
-  const std::vector<AttentionSequence> sequences = {{2, 17, a}, {1, 1, b}, {4, 10, c}};
-  for (std::int64_t head_dim : {4, 32, 70}) {
-    SCOPED_TRACE(head_dim);
-    const Tensor q = random_tensor({7, 4, head_dim}, 10);
-    const Tensor k = random_tensor({12 * kBlockTokens, 2, head_dim}, 11);
-    const Tensor v = random_tensor({12 * kBlockTokens, 2, head_dim}, 12);
+  std::vector<std::int32_t> blocks(48);
+  for (std::size_t i = 0; i < blocks.size(); ++i) {
+    blocks[i] = static_cast<std::int32_t>((i * 29 + 7) % blocks.size());
+  }
+  const std::span<const std::int32_t> all(blocks);
+  const std::vector<AttentionSequence> sequences = {{2, 17, all.subspan(0, 6)},
+                                                    {1, 1, all.subspan(6, 1)},
+                                                    {34, 38, all.subspan(7, 13)},
+                                                    {1, 33, all.subspan(20, 11)},
+                                                    {9, 41, all.subspan(31, 14)}};
+  for (std::string_view variant : backend.variants(Op::kAttention)) {
+    backend.select_variant(Op::kAttention, variant);
+    for (std::int64_t head_dim : {4, 70, 130}) {
+      SCOPED_TRACE(std::string(variant) + " " + std::to_string(head_dim));
+      const Tensor q = random_tensor({47, 4, head_dim}, 10);
+      const Tensor k = random_tensor({48 * kBlockTokens, 2, head_dim}, 11);
+      const Tensor v = random_tensor({48 * kBlockTokens, 2, head_dim}, 12);
+      expect_matches_cpu(backend, 5e-6f, [&](Backend& device) {
+        const Tensor out = unwritten(device, q.shape());
+        device.attention(device.upload(q), device.upload(k), device.upload(v),
+                         {sequences, kBlockTokens}, out);
+        return out;
+      });
+    }
+  }
+}
+
+// On a GPU, shared memory starts with whatever the last kernel left there. A run on NaN leaves NaN.
+inline void check_attention_after_nan(Backend& backend) {
+  const std::vector<std::int32_t> blocks = {0};
+  const std::vector<AttentionSequence> sequences = {{5, 5, blocks}};
+  const Tensor x = random_tensor({5, 1, 8}, 13);
+  const Tensor nan = make_host_tensor(DType::kF32, {40, 1, 8});
+  std::ranges::fill(nan.host<float>(), std::numeric_limits<float>::quiet_NaN());
+  const std::vector<std::int32_t> long_blocks = {0, 1, 2, 3, 4, 5, 6, 7};
+  const std::vector<AttentionSequence> long_sequence = {{40, 40, long_blocks}};
+  for (std::string_view variant : backend.variants(Op::kAttention)) {
+    SCOPED_TRACE(std::string(variant));
+    backend.select_variant(Op::kAttention, variant);
     expect_matches_cpu(backend, 5e-6f, [&](Backend& device) {
-      const Tensor out = unwritten(device, q.shape());
-      device.attention(device.upload(q), device.upload(k), device.upload(v),
-                       {sequences, kBlockTokens}, out);
+      if (&device == &backend) {  // The CPU backend refuses NaN.
+        const Tensor bad = device.upload(nan);
+        device.attention(bad, bad, bad, {long_sequence, 5}, unwritten(device, nan.shape()));
+      }
+      const Tensor out = unwritten(device, x.shape());
+      const Tensor good = device.upload(x);
+      device.attention(good, good, good, {sequences, 5}, out);
       return out;
     });
   }

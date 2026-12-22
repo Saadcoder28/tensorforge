@@ -107,6 +107,7 @@ TEST_F(CudaBackendTest, Rope) {
 TEST_F(CudaBackendTest, Attention) {
   CudaBackend backend;
   testing_support::check_attention(backend);
+  testing_support::check_attention_after_nan(backend);
 }
 TEST_F(CudaBackendTest, TinyLlama) {
   CudaBackend backend;

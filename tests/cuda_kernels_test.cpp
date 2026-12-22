@@ -77,7 +77,9 @@ class EmulatedBackend final : public Backend {
   Tensor allocate(DType dtype, Shape shape) override {
     return make_host_tensor(dtype, std::move(shape));
   }
-  std::span<const std::string_view> variants(Op) const override {
+  std::span<const std::string_view> variants(Op op) const override {
+    static constexpr std::string_view kAttention[] = {"mixed", "online", "tiled"};
+    if (op == Op::kAttention) return kAttention;
     static constexpr std::string_view kNames[] = {"emulated"};
     return kNames;
   }
@@ -120,10 +122,11 @@ class EmulatedBackend final : public Backend {
   }
   void run_attention(const Tensor& q, const Tensor& k, const Tensor& v, const AttentionBatch& batch,
                      const Tensor& out) override {
-    const std::vector<std::int32_t> layout = attention_layout(batch);
-    launch_attention(launch_,
-                     {data(q), data(k), data(v), data(out), layout.data(), dim(q, 0),
-                      static_cast<int>(batch.block_tokens), dim(q, 1), dim(k, 1), dim(q, 2)});
+    const AttentionLayout layout = attention_layout(
+        static_cast<AttentionKernel>(variant_index(Op::kAttention)), batch, q.dim(2));
+    launch_attention(launch_, {data(q), data(k), data(v), data(out), layout.data.data(),
+                               layout.tiled, layout.online, static_cast<int>(batch.block_tokens),
+                               dim(q, 1), dim(k, 1), dim(q, 2)});
   }
   void run_gated_silu(const Tensor& gate, const Tensor& up, const Tensor& out) override {
     launch_gated_silu(launch_, data(gate), data(up), data(out), out.size());
@@ -145,14 +148,35 @@ TEST_F(EmulatedBackendTest, Elementwise) { testing_support::check_elementwise(ba
 TEST_F(EmulatedBackendTest, RmsNorm) { testing_support::check_rms_norm(backend_); }
 TEST_F(EmulatedBackendTest, Rope) { testing_support::check_rope(backend_); }
 TEST_F(EmulatedBackendTest, Attention) { testing_support::check_attention(backend_); }
+TEST_F(EmulatedBackendTest, AttentionAfterNan) {
+  testing_support::check_attention_after_nan(backend_);
+}
 TEST_F(EmulatedBackendTest, TinyLlama) { testing_support::check_tiny_llama(backend_); }
 
 TEST(AttentionLayoutTest, ListsRowsAndThenBlocks) {
   const std::vector<std::int32_t> a = {4, 2, 9};  // The last block is reserved but unused.
   const std::vector<std::int32_t> b = {7};
   const std::vector<AttentionSequence> sequences = {{2, 6, a}, {1, 1, b}};
-  EXPECT_EQ(attention_layout({sequences, 4}),
-            (std::vector<std::int32_t>{0, 5, 0, 6, 2, 1, 4, 2, 7}));
+  const AttentionLayout layout = attention_layout(AttentionKernel::kMixed, {sequences, 4}, 64);
+  EXPECT_EQ(layout.tiled, 0);
+  EXPECT_EQ(layout.online, 3);
+  EXPECT_EQ(layout.data, (std::vector<std::int32_t>{0, 1, 0, 5, 1, 1, 0, 6, 2, 1, 2, 1, 4, 2, 7}));
+}
+
+TEST(AttentionLayoutTest, TilesLongPrompts) {
+  const std::vector<std::int32_t> blocks = {3, 5};
+  const std::vector<AttentionSequence> sequences = {{1, 100, blocks}, {41, 50, blocks}};
+  const auto counts = [&](AttentionKernel kernel, std::int64_t head_dim) {
+    const AttentionLayout layout = attention_layout(kernel, {sequences, 64}, head_dim);
+    return std::pair(layout.tiled, layout.online);
+  };
+  EXPECT_EQ(counts(AttentionKernel::kMixed, 128), std::pair(2, 1));
+  EXPECT_EQ(counts(AttentionKernel::kMixed, 129), std::pair(0, 42));
+  EXPECT_EQ(counts(AttentionKernel::kOnline, 64), std::pair(0, 42));
+  EXPECT_EQ(counts(AttentionKernel::kTiled, 64), std::pair(3, 0));
+  // Two tiles, the decoding row, and the blocks that are in use.
+  EXPECT_EQ(attention_layout(AttentionKernel::kMixed, {sequences, 64}, 64).data,
+            (std::vector<std::int32_t>{1, 32, 2, 10, 33, 9, 2, 42, 0, 1, 0, 100, 3, 5, 3}));
 }
 
 }  // namespace

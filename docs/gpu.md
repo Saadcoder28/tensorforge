@@ -27,12 +27,19 @@ registers or fewer.
 
 | Operation | Kernel |
 |---|---|
-| `attention` | One block per query row and head. Eight warps share out the visible positions, each keeps a running softmax, and the block combines the eight results. No score matrix is stored, which is the idea of FlashAttention. Reads the paged cache through a block list. |
+| `attention`, `online` | For decoding. One block per query row and head. Eight warps share out the visible positions, each keeps a running softmax, and the block combines the eight results. |
+| `attention`, `tiled` | For prompts. One block per 32 query rows of a sequence and head, with 64 threads. It copies 32 keys at a time to shared memory, computes 32 x 32 scores in 4 x 4 register tiles, then does the same with the values. |
 | `rms_norm` | One warp per row, reduced with shuffles |
 | `apply_rope`, `gated_silu`, `add`, `gather_rows`, `scatter_rows` | One thread per element or pair |
 
-The attention kernel suits decoding. For a long prompt, every query row reads the same keys again from
-global memory. A second variant that shares tiles of keys between query rows is planned.
+Neither attention kernel stores a score matrix, which is the idea of FlashAttention, and both read the
+paged cache through a block list. `tiled` reads each key and value from global memory once per 32 query
+rows instead of once per row. The default variant, `mixed`, uses it for runs of at least 8 rows and for
+head dimensions up to 128, and `online` for the rest. The limit of 8 rows is a guess to be measured.
+
+The compiler reports 21 KB of shared memory and 96 registers for `tiled` with head dimensions up to 64,
+and 37 KB and 128 registers up to 128, without spilling. A first version indexed its running sums with a
+variable, which put them in a stack frame in slow memory. Loops of fixed length fixed that.
 
 Row indices, positions and block lists change on every call. They are copied to pinned memory and sent
 from there, so a call does not wait for the GPU.
@@ -55,7 +62,7 @@ real barrier for `__syncthreads()`.
 A model with random weights also runs through the emulated kernels, and its logits match Transformers
 within the tolerance used for the CPU backend.
 
-As a check of the method, 14 faults were planted one at a time, among them three removed barriers, wrong
+As a check of the method, 26 faults were planted one at a time, among them seven removed barriers, wrong
 tile, head and block indices, and errors in the running softmax. Each made the suite fail.
 
 `tests/cuda_backend_test.cpp` covers the right-hand column. It runs the same checks on the real
@@ -101,6 +108,7 @@ In this order, because each step decides whether the next is worth paying for:
 
 ## Limits
 
-- Head dimensions up to 256.
+- Head dimensions up to 256, and up to 128 for tiled attention.
 - F32 only, one GPU, one stream.
-- Tile sizes and `dot`'s four rows per block are first guesses, to be tuned on hardware.
+- The switch between the attention kernels, tile sizes and `dot`'s four rows per block are first
+  guesses, to be tuned on hardware.

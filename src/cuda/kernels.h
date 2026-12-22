@@ -53,25 +53,38 @@ struct RmsNormArguments {
   float eps;
 };
 
-// `layout` is the output of attention_layout() in device memory.
+enum class AttentionKernel {
+  kMixed,   // Tiles for prompts, and one row at a time for decoding.
+  kOnline,  // One row at a time.
+  kTiled,   // Tiles for everything, even for single rows.
+};
+
+// Which query rows each kernel handles. `data` lists the AttentionTiles of the tiled kernel, then
+// those of the online kernel, and then the cache blocks of all sequences.
+struct AttentionLayout {
+  std::vector<std::int32_t> data;
+  int tiled = 0;
+  int online = 0;
+};
+AttentionLayout attention_layout(AttentionKernel kernel, const AttentionBatch& batch,
+                                 std::int64_t head_dim);
+
+// `layout` is AttentionLayout::data in device memory.
 struct AttentionArguments {
   const float* q;
   const float* k;
   const float* v;
   float* out;
   const int* layout;
-  int rows;
+  int tiled;
+  int online;
   int block_tokens;
   int heads;
   int kv_heads;
   int head_dim;
 };
 
-// Flattens a batch for the attention kernel: for each query row, where the blocks of its sequence
-// start and how many positions it may see, and after those the blocks of all sequences.
-std::vector<std::int32_t> attention_layout(const AttentionBatch& batch);
-
-// Each function queues one kernel on a stream.
+// Each function queues its kernels on a stream.
 class KernelQueue {
  public:
   explicit KernelQueue(CUstream_st* stream) : stream_(stream) {}

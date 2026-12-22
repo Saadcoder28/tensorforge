@@ -99,12 +99,23 @@ void launch_rms_norm(const Launch& launch, const RmsNormArguments& a) {
 template <typename Launch>
 void launch_attention(const Launch& launch, const AttentionArguments& a) {
   check(a.head_dim <= kMaxHeadDim, "cuda: attention supports head dimensions up to 256");
-  static_assert(sizeof(AttentionRow) == 2 * sizeof(int) && alignof(AttentionRow) == alignof(int));
-  const auto* rows = reinterpret_cast<const AttentionRow*>(a.layout);
-  const int* blocks = a.layout + 2 * static_cast<std::int64_t>(a.rows);
-  launch(block_count(static_cast<std::int64_t>(a.rows) * a.heads, 1), 1u, kAttentionThreads,
-         attention_online, a.q, a.k, a.v, a.out, rows, blocks, a.block_tokens, a.heads, a.kv_heads,
-         a.head_dim);
+  static_assert(sizeof(AttentionTile) == 4 * sizeof(int) && alignof(AttentionTile) == alignof(int));
+  const auto* tiled = reinterpret_cast<const AttentionTile*>(a.layout);
+  const AttentionTile* online = tiled + a.tiled;
+  const int* blocks = reinterpret_cast<const int*>(online + a.online);
+  // The kernels write different rows, so on a GPU their order does not matter.
+  if (a.tiled > 0) {
+    with_constant(a.head_dim <= 64, [&](auto small) {
+      launch(block_count(static_cast<std::int64_t>(a.tiled) * a.heads, 1), 1u,
+             kAttentionTileThreads, attention_tiled < decltype(small)::value ? 64 : 128 >, a.q, a.k,
+             a.v, a.out, tiled, blocks, a.block_tokens, a.heads, a.kv_heads, a.head_dim);
+    });
+  }
+  if (a.online > 0) {
+    launch(block_count(static_cast<std::int64_t>(a.online) * a.heads, 1), 1u, kAttentionThreads,
+           attention_online, a.q, a.k, a.v, a.out, online, blocks, a.block_tokens, a.heads,
+           a.kv_heads, a.head_dim);
+  }
 }
 
 }  // namespace tensorforge::cuda

@@ -137,7 +137,8 @@ void CudaBackend::synchronize() {
 }
 
 std::span<const std::string_view> CudaBackend::variants(Op op) const {
-  static constexpr std::string_view kAttention[] = {"online"};
+  // In the order of AttentionKernel.
+  static constexpr std::string_view kAttention[] = {"mixed", "online", "tiled"};
   static constexpr std::string_view kOther[] = {"elementwise"};
   static constexpr std::string_view kRmsNorm[] = {"warp"};
   if (op == Op::kLinear) return kLinearVariants;
@@ -249,14 +250,17 @@ void CudaBackend::run_apply_rope(const Tensor& x, const Tensor& cos, const Tenso
 void CudaBackend::run_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                 const AttentionBatch& batch, const Tensor& out) {
   if (out.size() == 0) return;
-  const Tensor layout = upload_indices(attention_layout(batch));
+  const AttentionLayout layout = attention_layout(
+      static_cast<AttentionKernel>(variant_index(Op::kAttention)), batch, q.dim(2));
+  const Tensor data = upload_indices(layout.data);
   KernelQueue(stream_->get())
       .attention({.q = input(q),
                   .k = input(k),
                   .v = input(v),
                   .out = output(out),
-                  .layout = static_cast<const int*>(layout.raw()),
-                  .rows = to_int(q.dim(0)),
+                  .layout = static_cast<const int*>(data.raw()),
+                  .tiled = layout.tiled,
+                  .online = layout.online,
                   .block_tokens = to_int(batch.block_tokens),
                   .heads = to_int(q.dim(1)),
                   .kv_heads = to_int(k.dim(1)),

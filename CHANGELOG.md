@@ -39,3 +39,4 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - `LlamaModel::forward` takes a `SequenceCache` from a `KvBlockPool` instead of a `KvCache`.
 - `Backend` gains `gather_rows` and `scatter_rows` in place of `embed`. RoPE takes a position per row,
   and attention takes a batch description.
+- Tiled CUDA attention for prompts, which shares keys and values between 32 query rows.

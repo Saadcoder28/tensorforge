@@ -46,7 +46,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Iteration planner and workload simulator | Tested | Drives the engine with a fixed token budget by default. Policies compared on invented latency profiles only. |
 | CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Not yet run on a GPU.** See [docs/gpu.md](docs/gpu.md) |
 | Kernel profiler | Tested on the CPU | Times every kernel on a model's matrix shapes and feeds the simulator |
-| Tiled prefill attention, Triton kernels | Planned | |
+| Triton kernels | Planned | |
 | Python bindings | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
 
@@ -406,7 +406,7 @@ build/release/tensorforge-simulate --profile stepped
 2. **Scheduler and simulator.** Done: policies as pure functions, replayed against synthetic
    workloads.
 3. **CUDA backend.** In progress. All operations are written and await their first GPU run. Next
-   are tuning against cuBLAS and PyTorch, and tiled attention for long prompts.
+   is tuning against cuBLAS and PyTorch.
 4. **Serving.** Done on the CPU: continuous batching, the paged KV cache, the prefix cache and an
    OpenAI-compatible streaming server. Next are stop strings and a load generator.
 5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.
