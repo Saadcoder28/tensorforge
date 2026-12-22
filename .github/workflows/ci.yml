@@ -47,4 +47,4 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: sudo apt-get update && sudo apt-get install -y clang-format-18
-      - run: git ls-files '*.h' '*.cpp' | xargs clang-format-18 --dry-run --Werror
+      - run: git ls-files '*.h' '*.cpp' '*.cu' | xargs clang-format-18 --dry-run --Werror

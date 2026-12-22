@@ -29,6 +29,9 @@ add_executable(tensorforge_tests
   thread_pool_test.cpp
   tokenizer_test.cpp
 )
+if(TENSORFORGE_CUDA)
+  target_sources(tensorforge_tests PRIVATE cuda_backend_test.cpp)
+endif()
 target_link_libraries(tensorforge_tests PRIVATE tensorforge GTest::gtest_main)
 # The CUDA kernels are internal, and one test runs their source on the host.
 target_include_directories(tensorforge_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)

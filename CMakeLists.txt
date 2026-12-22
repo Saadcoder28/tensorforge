@@ -3,6 +3,7 @@ project(tensorforge VERSION 0.1.0 LANGUAGES CXX)
 
 option(TENSORFORGE_BUILD_TESTS "Build the GoogleTest suite" ${PROJECT_IS_TOP_LEVEL})
 option(TENSORFORGE_NATIVE "Optimize for the build machine's CPU (binary is not portable)" OFF)
+option(TENSORFORGE_CUDA "Build the CUDA backend (needs the CUDA toolkit)" OFF)
 option(TENSORFORGE_WERROR "Treat compiler warnings as errors" OFF)
 set(TENSORFORGE_SANITIZE "" CACHE STRING "Value for -fsanitize=, e.g. address,undefined or thread")
 
@@ -18,6 +19,15 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_package(Threads REQUIRED)
 include(cmake/CompilerFlags.cmake)
 
+if(TENSORFORGE_CUDA)
+  # 86 is the A10G and other Ampere cards. Newer GPUs run it too, after the driver recompiles it.
+  set(CMAKE_CUDA_ARCHITECTURES 86 CACHE STRING "GPU architectures to compile for")
+  set(CMAKE_CUDA_STANDARD 20)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+endif()
+
 add_library(tensorforge
   src/backend.cpp
   src/cpu/cpu_backend.cpp
@@ -28,6 +38,7 @@ add_library(tensorforge
   src/json.cpp
   src/kv_cache.cpp
   src/llama.cpp
+  src/make_backend.cpp
   src/model_config.cpp
   src/safetensors.cpp
   src/sampler.cpp
@@ -44,6 +55,13 @@ target_link_libraries(tensorforge PUBLIC Threads::Threads)
 tensorforge_set_flags(tensorforge)
 # The vector helpers in this file are internal to it, so how they cross an ABI boundary is moot.
 set_source_files_properties(src/cpu/linear.cpp PROPERTIES COMPILE_OPTIONS -Wno-psabi)
+
+if(TENSORFORGE_CUDA)
+  target_sources(tensorforge PRIVATE src/cuda/cuda_backend.cpp src/cuda/linear.cu)
+  target_include_directories(tensorforge PRIVATE src)
+  target_compile_definitions(tensorforge PRIVATE TENSORFORGE_HAS_CUDA)
+  target_link_libraries(tensorforge PRIVATE CUDA::cudart_static CUDA::cublas)
+endif()
 
 foreach(app bench generate simulate)
   add_executable(tensorforge-${app} apps/${app}.cpp)

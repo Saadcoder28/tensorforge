@@ -1,0 +1,97 @@
+#include "tensorforge/cuda/cuda_backend.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <string>
+#include <tuple>
+
+#include "linear_check.h"
+
+// These tests need a GPU, and skip themselves without one.
+namespace tensorforge::cuda {
+namespace {
+
+using testing_support::expect_linear;
+using testing_support::random_values;
+
+Tensor random_tensor(Shape shape, unsigned seed) {
+  const Tensor tensor = make_host_tensor(DType::kF32, std::move(shape));
+  std::ranges::copy(random_values(tensor.size(), seed), tensor.host<float>().begin());
+  return tensor;
+}
+
+class CudaBackendTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    if (device_count() == 0) GTEST_SKIP() << "no GPU";
+  }
+};
+
+class CudaLinearTest : public CudaBackendTest,
+                       public testing::WithParamInterface<std::tuple<int, int, int>> {};
+
+TEST_F(CudaBackendTest, CopiesThereAndBack) {
+  CudaBackend backend;
+  const Tensor sent = random_tensor({3, 5}, 1);
+  const Tensor received = make_host_tensor(DType::kF32, {3, 5});
+  backend.copy_to_host(backend.upload(sent), received);
+  EXPECT_TRUE(std::ranges::equal(sent.host<float>(), received.host<float>()));
+}
+
+TEST_F(CudaBackendTest, TensorsMayOutliveTheBackend) {
+  Tensor tensor;
+  {
+    CudaBackend backend;
+    tensor = backend.allocate(DType::kF32, {1024});
+  }
+  EXPECT_NO_THROW(tensor = Tensor());
+}
+
+TEST_P(CudaLinearTest, EveryVariantIsWithinTheErrorBound) {
+  const auto [rows, in_dim, out_dim] = GetParam();
+  CudaBackend backend;
+  const Tensor x = random_tensor({rows, in_dim}, 1);
+  const Tensor w = random_tensor({out_dim, in_dim}, 2);
+  const Tensor device_x = backend.upload(x);
+  const Tensor device_w = backend.upload(w);
+  const Tensor out = make_host_tensor(DType::kF32, {rows, out_dim});
+  for (std::string_view variant : backend.variants(Op::kLinear)) {
+    SCOPED_TRACE(std::string(variant));
+    std::ranges::fill(out.host<float>(), std::numeric_limits<float>::quiet_NaN());
+    const Tensor device_out = backend.upload(out);
+    backend.select_variant(Op::kLinear, variant);
+    backend.linear(device_x, device_w, device_out);
+    backend.copy_to_host(device_out, out);
+    expect_linear(x.host<float>().data(), w.host<float>().data(), out.host<float>().data(), rows,
+                  in_dim, out_dim);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Sizes, CudaLinearTest,
+                         testing::Values(std::tuple{1, 1, 1}, std::tuple{3, 15, 9},
+                                         std::tuple{5, 36, 130}, std::tuple{65, 20, 7},
+                                         std::tuple{1, 576, 1536}, std::tuple{130, 576, 577}));
+
+// A slice that starts at an odd element is not aligned for 128-bit loads.
+TEST_F(CudaBackendTest, LinearAcceptsUnalignedViews) {
+  constexpr std::int64_t kIn = 16;
+  CudaBackend backend;
+  const Tensor storage = random_tensor({1 + 4 * kIn}, 3);
+  const Tensor w = random_tensor({9, kIn}, 4);
+  const Tensor device_x = backend.upload(storage).slice(1, 4 * kIn).reshape({4, kIn});
+  const Tensor device_w = backend.upload(w);
+  const Tensor device_out = backend.allocate(DType::kF32, {4, 9});
+  const Tensor out = make_host_tensor(DType::kF32, {4, 9});
+  for (std::string_view variant : backend.variants(Op::kLinear)) {
+    SCOPED_TRACE(std::string(variant));
+    backend.select_variant(Op::kLinear, variant);
+    backend.linear(device_x, device_w, device_out);
+    backend.copy_to_host(device_out, out);
+    expect_linear(storage.host<float>().data() + 1, w.host<float>().data(),
+                  out.host<float>().data(), 4, kIn, 9);
+  }
+}
+
+}  // namespace
+}  // namespace tensorforge::cuda

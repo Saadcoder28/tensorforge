@@ -31,6 +31,11 @@
       "name": "tsan",
       "inherits": "base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "TENSORFORGE_SANITIZE": "thread" }
+    },
+    {
+      "name": "cuda",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "TENSORFORGE_CUDA": "ON" }
     }
   ],
   "buildPresets": [
@@ -38,7 +43,8 @@
     { "name": "portable", "configurePreset": "portable" },
     { "name": "debug", "configurePreset": "debug" },
     { "name": "asan", "configurePreset": "asan" },
-    { "name": "tsan", "configurePreset": "tsan" }
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "cuda", "configurePreset": "cuda" }
   ],
   "testPresets": [
     { "name": "base", "hidden": true, "output": { "outputOnFailure": true } },
@@ -46,6 +52,7 @@
     { "name": "portable", "inherits": "base", "configurePreset": "portable" },
     { "name": "debug", "inherits": "base", "configurePreset": "debug" },
     { "name": "asan", "inherits": "base", "configurePreset": "asan" },
-    { "name": "tsan", "inherits": "base", "configurePreset": "tsan" }
+    { "name": "tsan", "inherits": "base", "configurePreset": "tsan" },
+    { "name": "cuda", "inherits": "base", "configurePreset": "cuda" }
   ]
 }
