@@ -31,6 +31,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - `tensorforge-profile`, which times matrix kernels on a model's shapes, and
   `tensorforge-simulate --profile-file`, which replays the scheduling comparison with the result.
 - `tools/install_cuda_toolkit.sh` and a CI job that builds the CUDA backend without a GPU.
+- `tensorforge-serve`: an HTTP server with OpenAI-compatible completions and chats, streaming,
+  cancellation when a client disconnects, load limits and Prometheus metrics.
 
 ### Changed
 

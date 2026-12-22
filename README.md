@@ -13,9 +13,9 @@ The project is building toward GPU serving in which the scheduler chooses the ba
 together, from measured latency. Today it runs on the CPU. That path matches Hugging Face
 Transformers and will be the reference that the CUDA kernels are tested against.
 
-> **Status: early development.** The CPU path works and is tested, including continuous batching.
-> Latency-aware scheduling policies run in simulation. A CUDA backend exists but has not run on a GPU
-> yet, and there is no server. See [Project status](#project-status).
+> **Status: early development.** The CPU path works and is tested, from the kernels to an HTTP server
+> with continuous batching. Latency-aware scheduling policies run in simulation. A CUDA backend exists
+> but has not run on a GPU yet. See [Project status](#project-status).
 
 **Contents:**
 [Status](#project-status) ·
@@ -39,6 +39,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Continuous batching | Tested | Admission control, backpressure, cancellation and per-request streaming |
 | Prefix cache | Tested | Requests that start with the same tokens share cache blocks. Least recently used prefixes are evicted. |
 | Generation | Tested | Greedy, temperature, top-k and top-p sampling, reproducible seeds, streaming, cancellation |
+| HTTP server | Tested | OpenAI-compatible completions and chats, streaming, cancellation on disconnect, load limits, Prometheus metrics |
 | Checkpoint loading | Tested | Memory-mapped safetensors in F32, F16 and BF16 |
 | Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
 | Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
@@ -46,7 +47,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Not yet run on a GPU.** See [docs/gpu.md](docs/gpu.md) |
 | Kernel profiler | Tested on the CPU | Times every kernel on a model's matrix shapes and feeds the simulator |
 | Tiled prefill attention, Triton kernels | Planned | |
-| Server, Python bindings | Planned | |
+| Python bindings | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
 
 "Tested" means covered by the automated suite that CI runs on Linux and macOS.
@@ -109,6 +110,19 @@ time to first token 79.9 ms, decode 46.5 tokens/s
 
 Generated text goes to stdout and statistics go to stderr, so the output can be piped.
 
+### Serve
+
+```bash
+build/release/tensorforge-serve --model models/SmolLM2-135M-Instruct
+```
+
+```bash
+curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages": [{"role": "user", "content": "What is gravity?"}], "stream": true}'
+```
+
+OpenAI's client libraries work too, with `http://127.0.0.1:8080/v1` as the base URL and any API key.
+
 ## Command line
 
 `tensorforge-generate --model DIR --prompt TEXT [options]`
@@ -130,6 +144,34 @@ Generated text goes to stdout and statistics go to stderr, so the output can be 
 | `--ignore-eos` | off | Continue after an end-of-sequence token |
 | `--profile` | off | Print the time spent in each operation |
 | `--help` | | Print usage |
+
+`tensorforge-serve --model DIR [options]`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--address A` | 127.0.0.1 | IPv4 address to listen on |
+| `--port N` | 8080 | Port. 0 picks a free one. |
+| `--name NAME` | name of `DIR` | Model name in responses |
+| `--cache-tokens N` | 16384 | Size of the KV cache in tokens, shared by all requests |
+| `--max-running N` | 32 | Requests in a batch |
+| `--max-queued N` | 256 | Waiting requests, after which new ones get status 503 |
+| `--token-budget N` | 256 | Rows per iteration |
+| `--no-prefix-cache` | off | Do not reuse the work of earlier prompts |
+| `--device`, `--threads` | | As above |
+
+| Endpoint | |
+|---|---|
+| `POST /v1/completions` | `prompt` is a string or a list of token ids |
+| `POST /v1/chat/completions` | `messages` with text content, formatted as ChatML |
+| `GET /v1/models`, `/health`, `/metrics` | Metrics are in the Prometheus text format |
+
+Supported parameters are `max_tokens`, `max_completion_tokens` (chats), `temperature`, `top_p`, `seed`,
+`stream` and `stream_options.include_usage`, plus `top_k` and `ignore_eos` as extensions. Stop strings,
+log probabilities, penalties, tools and several choices are not implemented, and requests that use them
+get status 400.
+
+The server has no authentication and no TLS. Put a proxy in front before listening on a network. With
+the prefix cache on, response times can show one user whether another recently sent the same prefix.
 
 ## C++ API
 
@@ -205,7 +247,8 @@ flowchart TD
   CLI --> TOK["Tokenizer, StreamDecoder"]
   GEN --> SAM["Sampler"]
   GEN --> MODEL["LlamaModel: order of operations"]
-  ENG["Engine: continuous batching"] --> MODEL
+  SRV["tensorforge-serve: HTTP, one thread per connection"] --> ENG["Engine: continuous batching"]
+  ENG --> MODEL
   ENG --> PLAN["plan_iteration"]
   ENG --> SAM
   ENG --> PRE["PrefixCache"]
@@ -230,6 +273,8 @@ The main design choices are:
   [ADR 0003](docs/adr/0003-prefix-cache.md) how prefixes are shared.
 - **Weights are reused while they are in cache.** The linear kernel works on 256 KB tiles of weights
   and handles four weight rows at a time with 16-lane vectors.
+- **The engine never waits for a client.** Each connection has its own thread and token queue, and a
+  closed connection cancels its request. [ADR 0004](docs/adr/0004-http-server.md) covers the server.
 - **Files are untrusted input.** Every safetensors size and offset is checked before use, and user
   text cannot produce chat control tokens.
 
@@ -244,7 +289,8 @@ The main design choices are:
 | `src/cpu/` | CPU backend and kernels |
 | `src/cuda/` | CUDA backend and kernels |
 | `src/sched/` | Latency models, kernel profiler, iteration planner and simulator |
-| `apps/` | `tensorforge-generate`, `-bench`, `-profile` and `-simulate` |
+| `src/server/` | HTTP parsing, the OpenAI-compatible API and the server |
+| `apps/` | `tensorforge-generate`, `-serve`, `-bench`, `-profile` and `-simulate` |
 | `tests/` | GoogleTest suite and committed reference data |
 | `tools/` | Model download and reference data generators |
 | `docs/adr/` | Architecture decision records |
@@ -260,6 +306,7 @@ Expected values come from PyTorch and Transformers, not from TensorForge's own o
 | Model | Logits and greedy tokens of a tiny random Llama model against Transformers, including cached prefill in several chunk sizes |
 | Tokenizer | Token ids against Hugging Face tokenizers, and round trips of arbitrary bytes |
 | Robustness | Corrupt files, bad shapes, a failed forward pass and concurrent callers |
+| Server | Over real sockets: concurrent streams against single generations, disconnects, overload, slow and malformed input, engine failure, shutdown |
 | Pretrained model | SmolLM2-135M-Instruct against Transformers, run on request |
 
 For the pretrained model, token ids and 32 greedy tokens matched for all five prompts, the longest
@@ -360,8 +407,8 @@ build/release/tensorforge-simulate --profile stepped
    workloads.
 3. **CUDA backend.** In progress. All operations are written and await their first GPU run. Next
    are tuning against cuBLAS and PyTorch, and tiled attention for long prompts.
-4. **Serving.** Continuous batching and the paged KV cache are done on the CPU. The prefix cache
-   is done too. Next is an OpenAI-compatible streaming server.
+4. **Serving.** Done on the CPU: continuous batching, the paged KV cache, the prefix cache and an
+   OpenAI-compatible streaming server. Next are stop strings and a load generator.
 5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.
 6. **Extensions.** Triton kernels, Python bindings, INT8 and INT4, speculative decoding, and
    multi-GPU execution.
