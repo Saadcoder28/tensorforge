@@ -47,3 +47,7 @@ set_tests_properties(cli_rejects_unknown_option PROPERTIES
   PASS_REGULAR_EXPRESSION "error: unknown option --bogus")
 add_test(NAME cli_simulates COMMAND tensorforge-simulate --requests 20 --seeds 1)
 set_tests_properties(cli_simulates PROPERTIES PASS_REGULAR_EXPRESSION "oracle,9.0")
+add_test(NAME cli_benchmarks
+  COMMAND tensorforge-bench --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
+          --prompt-tokens 20 --new-tokens 5 --max-concurrency 4)
+set_tests_properties(cli_benchmarks PROPERTIES PASS_REGULAR_EXPRESSION "\n4,")
