@@ -49,6 +49,44 @@ TEST_F(ServerApiTest, FillsInDefaults) {
   EXPECT_FALSE(request.stream);
 }
 
+TEST_F(ServerApiTest, ReadsStopStrings) {
+  EXPECT_EQ(parse(Endpoint::kCompletions, R"({"prompt":"a","stop":"x"})").stop,
+            std::vector<std::string>{"x"});
+  EXPECT_EQ(parse(Endpoint::kCompletions, R"({"prompt":"a","stop":["x","\n\n"]})").stop,
+            (std::vector<std::string>{"x", "\n\n"}));
+}
+
+// However the text is cut into pieces, the result is the text before the first stop string, and no
+// piece shows a beginning of one that follows.
+TEST(StopMatcherTest, DoesNotDependOnThePieces) {
+  const struct {
+    std::string text;
+    std::vector<std::string> stops;
+    std::string expected;
+  } cases[] = {{"one END two", {"END"}, "one "},
+               {"aab", {"ab"}, "a"},
+               {"ababac rest", {"abac"}, "ab"},
+               {"no stop EN", {"END"}, "no stop EN"},
+               {"x</a></b>", {"</b>", "</a>"}, "x"},
+               {"abcd", {"bcde", "cd"}, "ab"},
+               {"text", {}, "text"},
+               {"one END two STOP", {"END", "STOP"}, "one "},
+               {"stop", {"stop"}, ""}};
+  for (const auto& test : cases) {
+    for (std::size_t piece = 1; piece <= test.text.size(); ++piece) {
+      StopMatcher matcher(test.stops);
+      std::string sent;
+      for (std::size_t i = 0; i < test.text.size(); i += piece) {
+        sent += matcher.push(std::string_view(test.text).substr(i, piece));
+        EXPECT_TRUE(test.expected.starts_with(sent)) << sent;
+      }
+      if (!matcher.stopped()) sent += matcher.finish();
+      EXPECT_EQ(sent, test.expected) << piece;
+      EXPECT_EQ(matcher.stopped(), test.expected != test.text);
+    }
+  }
+}
+
 TEST_F(ServerApiTest, FormatsChats) {
   const CompletionRequest request = parse(Endpoint::kChatCompletions,
                                           R"({"messages":[{"role":"system","content":"S"},
@@ -77,7 +115,8 @@ TEST_F(ServerApiTest, RefusesBadRequests) {
         R"({"prompt":[512]})", R"({"prompt":"a","max_tokens":0})",
         R"({"prompt":"a","max_tokens":1.5})", R"({"prompt":"a","temperature":-1})",
         R"({"prompt":"a","top_p":2})", R"({"prompt":"a","top_k":-1})", R"({"prompt":"a","n":2})",
-        R"({"prompt":"a","stop":"x"})", R"({"prompt":"a","logprobs":1})",
+        R"({"prompt":"a","stop":""})", R"({"prompt":"a","stop":5})",
+        R"({"prompt":"a","stop":["1","2","3","4","5"]})", R"({"prompt":"a","logprobs":1})",
         R"({"prompt":"a","stream":"yes"})", R"({"messages":[]})"}) {
     EXPECT_THROW(parse(Endpoint::kCompletions, body), Error) << body;
   }

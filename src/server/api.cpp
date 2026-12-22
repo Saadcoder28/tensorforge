@@ -119,6 +119,14 @@ CompletionRequest parse_completion_request(Endpoint endpoint, std::string_view b
       request.options.sampling.seed = static_cast<std::uint64_t>(value.as_int());
     } else if (name == "ignore_eos") {  // For benchmarks. Not in OpenAI's API either.
       request.options.ignore_eos = value.as_bool();
+    } else if (name == "stop") {
+      if (value.is_string()) {
+        request.stop.push_back(value.as_string());
+      } else {
+        for (const json::Value& stop : value.as_array()) request.stop.push_back(stop.as_string());
+      }
+      check(request.stop.size() <= 4, "stop allows up to 4 texts");  // The same limit as OpenAI's.
+      for (const std::string& stop : request.stop) check(!stop.empty(), "stop must not be empty");
     } else if (name == "stream") {
       request.stream = value.as_bool();
     } else if (name == "stream_options") {
@@ -136,6 +144,30 @@ CompletionRequest parse_completion_request(Endpoint endpoint, std::string_view b
   check(has_prompt, chat ? "messages is required" : "prompt is required");
   return request;
 }
+
+std::string StopMatcher::push(std::string_view text) {
+  if (stopped_) return {};
+  held_ += text;
+  std::size_t first = std::string::npos;
+  for (const std::string& stop : stops_) first = std::min(first, held_.find(stop));
+  if (first != std::string::npos) {
+    stopped_ = true;
+    held_.resize(first);
+    return std::exchange(held_, {});
+  }
+  // The longest end of the text that begins some stop string.
+  std::size_t keep = 0;
+  for (const std::string& stop : stops_) {
+    for (std::size_t length = std::min(stop.size() - 1, held_.size()); length > keep; --length) {
+      if (held_.ends_with(std::string_view(stop).substr(0, length))) keep = length;
+    }
+  }
+  std::string safe = held_.substr(0, held_.size() - keep);
+  held_.erase(0, safe.size());
+  return safe;
+}
+
+std::string StopMatcher::finish() { return std::exchange(held_, {}); }
 
 std::string completion_json(const ResponseInfo& info, std::string_view text,
                             std::int64_t prompt_tokens, const GenerationResult& result) {

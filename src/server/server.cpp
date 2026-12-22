@@ -369,7 +369,9 @@ void Server::complete(int socket, Endpoint endpoint, const std::string& body) {
                               std::chrono::system_clock::now().time_since_epoch())
                               .count()};
   StreamDecoder decoder(tokenizer_);
-  std::string text;  // Not yet sent.
+  StopMatcher matcher(std::move(request.stop));
+  std::size_t used_tokens = 0;  // Up to the one that completed a stop string.
+  std::string text;             // Not yet sent.
   std::optional<GenerationResult> result;
   bool connected = true;
   if (request.stream) {
@@ -385,8 +387,17 @@ void Server::complete(int socket, Endpoint endpoint, const std::string& body) {
       result = exchange->result;
     }
     if (!result && (failed_ || stopping_)) break;
-    for (TokenId token : tokens) text += decoder.push(token);
-    if (result) text += decoder.finish();
+    for (TokenId token : tokens) {
+      if (matcher.stopped()) break;
+      text += matcher.push(decoder.push(token));
+      ++used_tokens;
+      if (matcher.stopped()) {
+        // The engine compares tokens, not text. It confirms by finishing the request.
+        engine_.cancel(*id);
+        wake_engine();
+      }
+    }
+    if (result && !matcher.stopped()) text += matcher.push(decoder.finish()) + matcher.finish();
     if (request.stream && !text.empty()) {
       connected = send_all(socket, event(text_chunk_json(info, text)));
       text.clear();
@@ -407,6 +418,10 @@ void Server::complete(int socket, Endpoint endpoint, const std::string& body) {
     send_all(socket, request.stream ? event(error) : http_response(503, kJson, error));
     ++metrics_.cancelled;
     return;
+  }
+  if (matcher.stopped()) {
+    result->finish_reason = FinishReason::kStopToken;
+    result->tokens.resize(used_tokens);  // The engine may have been a few tokens ahead.
   }
   ++metrics_.completed;
   metrics_.prompt_tokens += prompt_tokens;

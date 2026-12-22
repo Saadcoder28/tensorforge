@@ -109,7 +109,7 @@ implemented, because ignoring one would produce plausible but wrong text.
 ## Limits today
 
 - No preemption: admission reserves cache for the longest possible output.
-- The server has no stop strings, no TLS and no authentication, and one connection per request.
+- The server has no TLS and no authentication, and one connection per request.
 - Llama-architecture checkpoints in a single safetensors file. No RoPE scaling, no biases.
 - F32 arithmetic only. The CUDA backend is untested on hardware. BF16 and F16 weights are widened when loaded.
 - Little-endian machines with POSIX memory mapping: Linux and macOS.

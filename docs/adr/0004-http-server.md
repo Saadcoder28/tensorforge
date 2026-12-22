@@ -15,7 +15,7 @@ engine down or let one client harm the others.
   exposed to the internet should have a hardened proxy in front, which also adds TLS and authentication.
 - **Refuse what is not implemented.** Chunked bodies, repeated lengths and unusual whitespace are errors,
   because parties that read the same bytes differently enable request smuggling. An unsupported parameter
-  such as `stop` gets status 400, because ignoring it would silently change the answer.
+  such as `logprobs` gets status 400, because ignoring it would silently change the answer.
 - **One thread runs the engine and each connection has its own.** Blocking code is short and easy to
   check. The limit of 256 connections bounds the threads. An event loop would scale further, but the
   engine is saturated at far fewer requests.
