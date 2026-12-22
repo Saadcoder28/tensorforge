@@ -1,15 +1,28 @@
 #include "tensorforge/cpu/cpu_backend.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
+#include <type_traits>
 #include <utility>
 
 #include "tensorforge/cpu/kernels.h"
+#include "tensorforge/safetensors.h"
 
 namespace tensorforge::cpu {
 namespace {
 
 float* data(const Tensor& tensor) { return tensor.host<float>().data(); }
+
+// Calls function(pointer to the weights), with the type that they are stored in.
+template <typename Function>
+void with_weights(const Tensor& tensor, const Function& function) {
+  if (tensor.dtype() == DType::kBF16) {
+    function(tensor.host<const std::uint16_t>().data());
+  } else {
+    function(tensor.host<const float>().data());
+  }
+}
 
 }  // namespace
 
@@ -36,11 +49,18 @@ void CpuBackend::run_gather_rows(const Tensor& source, std::span<const std::int3
                                  const Tensor& out) {
   if (rows.empty()) return;
   const std::int64_t width = out.size() / out.dim(0);
-  float* row = data(out);
-  for (std::int32_t index : rows) {
-    std::copy_n(data(source) + index * width, width, row);
-    row += width;
-  }
+  with_weights(source, [&]<typename Weight>(const Weight* table) {
+    float* row = data(out);
+    for (std::int32_t index : rows) {
+      const Weight* selected = table + index * width;
+      if constexpr (std::is_same_v<Weight, float>) {
+        std::copy_n(selected, width, row);
+      } else {
+        std::transform(selected, selected + width, row, bfloat_to_float);
+      }
+      row += width;
+    }
+  });
 }
 
 void CpuBackend::run_scatter_rows(const Tensor& source, std::span<const std::int32_t> rows,
@@ -55,11 +75,13 @@ void CpuBackend::run_scatter_rows(const Tensor& source, std::span<const std::int
 }
 
 void CpuBackend::run_linear(const Tensor& x, const Tensor& weight, const Tensor& out) {
-  if (selected_variant(Op::kLinear) == "reference") {
-    linear_reference(data(x), data(weight), data(out), x.dim(0), x.dim(1), weight.dim(0));
-  } else {
-    linear_tiled(data(x), data(weight), data(out), x.dim(0), x.dim(1), weight.dim(0), pool_);
-  }
+  with_weights(weight, [&](const auto* w) {
+    if (selected_variant(Op::kLinear) == "reference") {
+      linear_reference(data(x), w, data(out), x.dim(0), x.dim(1), weight.dim(0));
+    } else {
+      linear_tiled(data(x), w, data(out), x.dim(0), x.dim(1), weight.dim(0), pool_);
+    }
+  });
 }
 
 void CpuBackend::run_rms_norm(const Tensor& x, const Tensor& weight, float eps, const Tensor& out) {

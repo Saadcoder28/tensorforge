@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -10,6 +11,7 @@
 
 #include "linear_check.h"
 #include "tensorforge/error.h"
+#include "tensorforge/safetensors.h"
 
 namespace tensorforge::cpu {
 namespace {
@@ -48,6 +50,34 @@ TEST_P(LinearTest, TiledMatchesReference) {
   linear_tiled(x.data(), w.data(), tiled.data(), rows, in_dim, out_dim, pool);
   EXPECT_EQ(reference, expected);
   expect_linear(x.data(), w.data(), tiled.data(), rows, in_dim, out_dim);
+}
+
+// Widening is exact, so the results are too. Every tail length of the vector loop is covered.
+TEST(Bf16LinearTest, EqualsWidenedWeightsExactly) {
+  ThreadPool pool(3);
+  ThreadPool single(1);  // Gets all tiles in one piece.
+  for (int in_dim : {1, 7, 15, 16, 17, 40, 576}) {
+    const int out_dim = 131;
+    for (int rows : {1, 3, 6}) {  // A tile is widened first if it has enough input rows.
+      const auto x = random_values(rows * in_dim, 1);
+      auto wide = random_values(out_dim * in_dim, 2);
+      std::vector<std::uint16_t> narrow(wide.size());
+      for (std::size_t i = 0; i < wide.size(); ++i) {
+        narrow[i] = static_cast<std::uint16_t>(std::bit_cast<std::uint32_t>(wide[i]) >> 16);
+        wide[i] = bfloat_to_float(narrow[i]);
+      }
+      std::vector<float> expected(static_cast<std::size_t>(rows * out_dim));
+      std::vector<float> actual(expected.size());
+      linear_tiled(x.data(), wide.data(), expected.data(), rows, in_dim, out_dim, pool);
+      linear_tiled(x.data(), narrow.data(), actual.data(), rows, in_dim, out_dim, pool);
+      EXPECT_EQ(actual, expected) << in_dim << " " << rows;
+      linear_tiled(x.data(), narrow.data(), actual.data(), rows, in_dim, out_dim, single);
+      EXPECT_EQ(actual, expected) << in_dim << " " << rows << " on one thread";
+      linear_reference(x.data(), wide.data(), expected.data(), rows, in_dim, out_dim);
+      linear_reference(x.data(), narrow.data(), actual.data(), rows, in_dim, out_dim);
+      EXPECT_EQ(actual, expected) << in_dim << " " << rows;
+    }
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Sizes, LinearTest,

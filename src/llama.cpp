@@ -9,7 +9,8 @@
 
 namespace tensorforge {
 
-LlamaModel LlamaModel::load(const std::filesystem::path& directory, Backend& backend) {
+LlamaModel LlamaModel::load(const std::filesystem::path& directory, Backend& backend,
+                            WeightFormat format) {
   LlamaModel model(ModelConfig::from_file(directory / "config.json"), backend);
   const ModelConfig& c = model.config_;
   const SafetensorsFile file(directory / "model.safetensors");
@@ -17,7 +18,9 @@ LlamaModel LlamaModel::load(const std::filesystem::path& directory, Backend& bac
     check(file.entry(name).shape == shape, "checkpoint: " + name + " has shape " +
                                                to_string(file.entry(name).shape) + ", expected " +
                                                to_string(shape));
-    return backend.upload(file.load_f32(name));
+    const bool keep = format == WeightFormat::kCompact && backend.supports_bf16_weights() &&
+                      file.entry(name).dtype == DType::kBF16 && shape.size() == 2;
+    return backend.upload(keep ? file.load(name) : file.load_f32(name));
   };
 
   const std::int64_t query_size = c.heads * c.head_dim;

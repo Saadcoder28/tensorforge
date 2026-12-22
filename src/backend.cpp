@@ -11,6 +11,14 @@ void check_f32(const Tensor& tensor, DeviceType device, const char* what) {
         std::string(what) + ": expected an F32 tensor on the backend's device");
 }
 
+void check_weights(const Tensor& tensor, const Backend& backend, const char* what) {
+  if (tensor.defined() && tensor.dtype() == DType::kBF16 && backend.supports_bf16_weights()) {
+    check(tensor.device() == backend.device(), std::string(what) + ": tensor on another device");
+  } else {
+    check_f32(tensor, backend.device(), what);
+  }
+}
+
 void check_shape(const Tensor& tensor, const Shape& expected, const char* what) {
   check(tensor.shape() == expected, std::string(what) + ": expected shape " + to_string(expected) +
                                         ", got " + to_string(tensor.shape()));
@@ -107,7 +115,7 @@ Tensor Backend::upload(const Tensor& host) {
 
 void Backend::gather_rows(const Tensor& source, std::span<const std::int32_t> rows,
                           const Tensor& out) {
-  check_f32(source, device(), "gather_rows source");
+  check_weights(source, *this, "gather_rows source");
   check_f32(out, device(), "gather_rows out");
   check(source.rank() >= 2, "gather_rows: source needs at least two dimensions");
   check_shape(out, with_rows(source, rows.size()), "gather_rows out");
@@ -129,7 +137,7 @@ void Backend::scatter_rows(const Tensor& source, std::span<const std::int32_t> r
 
 void Backend::linear(const Tensor& x, const Tensor& weight, const Tensor& out) {
   check_f32(x, device(), "linear x");
-  check_f32(weight, device(), "linear weight");
+  check_weights(weight, *this, "linear weight");
   check_f32(out, device(), "linear out");
   check(x.rank() == 2 && weight.rank() == 2, "linear: x and weight must have two dimensions");
   check_shape(weight, {weight.dim(0), x.dim(1)}, "linear weight");

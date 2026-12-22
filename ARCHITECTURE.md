@@ -119,7 +119,8 @@ implemented, because ignoring one would produce plausible but wrong text.
 - No preemption: admission reserves cache for the longest possible output.
 - The server has no TLS and no authentication, and one connection per request.
 - Llama-architecture checkpoints in a single safetensors file. No RoPE scaling, no biases.
-- F32 arithmetic only. The CUDA backend is untested on hardware. BF16 and F16 weights are widened when loaded.
+- F32 arithmetic only. The CUDA backend is untested on hardware. BF16 matrices stay BF16 in memory on
+  the CPU and are widened as they are read. The CUDA backend and F16 checkpoints widen when loading.
 - Little-endian machines with POSIX memory mapping: Linux and macOS.
 
 Decisions with lasting consequences are recorded in [docs/adr](docs/adr).

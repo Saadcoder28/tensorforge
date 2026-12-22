@@ -57,6 +57,19 @@ TEST_F(LlamaTest, LogitsMatchTransformers) {
   }
 }
 
+TEST_F(LlamaTest, CompactWeightsGiveTheSameLogits) {
+  const LlamaModel wide = LlamaModel::load(kModel, backend_, WeightFormat::kF32);
+  std::vector<std::vector<float>> logits;
+  for (const LlamaModel* model : std::initializer_list<const LlamaModel*>{&model_, &wide}) {
+    KvBlockPool pool(backend_, model->config(), 10, 4);
+    SequenceCache cache(pool);
+    const Tensor result = model->forward(tokens_, cache, Logits::kEveryPosition);
+    const auto values = result.host<float>();
+    logits.emplace_back(values.begin(), values.end());
+  }
+  EXPECT_EQ(logits[0], logits[1]);
+}
+
 // Splitting the sequence differently must not change any prediction. This is what catches wrong
 // positions, a stale cache or a mask that is off by one.
 TEST_F(LlamaTest, CachedChunksMatchTransformers) {

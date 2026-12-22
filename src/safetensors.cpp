@@ -116,6 +116,13 @@ const SafetensorsFile::Entry& SafetensorsFile::entry(std::string_view name) cons
   return found->second;
 }
 
+Tensor SafetensorsFile::load(std::string_view name) const {
+  const Entry& source = entry(name);
+  Tensor result = make_host_tensor(source.dtype, source.shape);
+  if (!source.bytes.empty()) std::memcpy(result.raw(), source.bytes.data(), source.bytes.size());
+  return result;
+}
+
 Tensor SafetensorsFile::load_f32(std::string_view name) const {
   const Entry& source = entry(name);
   Tensor result = make_host_tensor(DType::kF32, source.shape);

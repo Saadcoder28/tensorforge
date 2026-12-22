@@ -26,6 +26,7 @@ constexpr const char* kUsage = R"(Usage: tensorforge-bench --model DIR [options]
   --max-concurrency N Doubles from 1 up to this. Default 16
   --token-budget N    Rows per iteration. Default 256
   --device NAME       cpu (default) or cuda
+  --weights FORMAT    compact (default) keeps BF16 matrices as they are, f32 widens them
   --threads N         For the cpu device. Default 0 (one per hardware thread)
 
 All requests of a run arrive at once. With --shared-tokens, one more request with only the shared
@@ -48,6 +49,7 @@ int run(int argc, char** argv) {
   std::int64_t max_concurrency = 16;
   std::int64_t token_budget = 256;
   std::string device = "cpu";
+  WeightFormat format = WeightFormat::kCompact;
   std::int64_t threads = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string_view option = argv[i];
@@ -71,6 +73,9 @@ int run(int argc, char** argv) {
       token_budget = parse(option, value);
     } else if (option == "--device") {
       device = value;
+    } else if (option == "--weights") {
+      check(value == "compact" || value == "f32", "--weights must be compact or f32");
+      format = value == "f32" ? WeightFormat::kF32 : WeightFormat::kCompact;
     } else if (option == "--threads") {
       threads = parse(option, value);
     } else {
@@ -81,7 +86,7 @@ int run(int argc, char** argv) {
   check(shared_tokens < prompt_tokens, "--shared-tokens must be less than --prompt-tokens");
 
   const auto backend = make_backend(device, static_cast<int>(threads));
-  const LlamaModel model = LlamaModel::load(directory, *backend);
+  const LlamaModel model = LlamaModel::load(directory, *backend, format);
   // A fixed token budget never consults the predictions, so their values do not matter here.
   const sched::LatencyTable latency({std::string(backend->variants(Op::kLinear).front())}, {1, 2},
                                     {0, 1}, [](std::size_t, const sched::Load&) { return 1.0; });

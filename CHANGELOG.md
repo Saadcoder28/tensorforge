@@ -35,6 +35,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - `tools/install_cuda_toolkit.sh` and a CI job that builds the CUDA backend without a GPU.
 - `tensorforge-serve`: an HTTP server with OpenAI-compatible completions and chats, streaming,
   cancellation when a client disconnects, load limits and Prometheus metrics.
+- BF16 matrices are used as they are on the CPU, with half the memory and bit-identical results.
+  `--weights f32` widens them when loading instead.
 
 ### Changed
 

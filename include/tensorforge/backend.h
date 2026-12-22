@@ -63,6 +63,10 @@ class Backend {
   // Called after every operation. An empty function turns timing off.
   void set_observer(KernelObserver observer) { observer_ = std::move(observer); }
 
+  // Whether the weights of linear() and the source of gather_rows() may be BF16. All arithmetic and
+  // all other tensors are F32.
+  virtual bool supports_bf16_weights() const { return false; }
+
   // out[i] = source[rows[i]]. Token embedding is this operation on the embedding table.
   void gather_rows(const Tensor& source, std::span<const std::int32_t> rows, const Tensor& out);
   // destination[rows[i]] = source[i]. The rows must be distinct.

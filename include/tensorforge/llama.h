@@ -13,6 +13,11 @@ namespace tensorforge {
 
 enum class Logits : std::uint8_t { kNone, kLastPosition, kEveryPosition };
 
+enum class WeightFormat : std::uint8_t {
+  kCompact,  // BF16 matrices stay BF16 if the backend supports it. Everything else becomes F32.
+  kF32,      // Twice the memory of BF16, and the same results on the CPU.
+};
+
 // The new tokens of one sequence, to run at the positions that follow its cache.
 struct SequenceInput {
   std::span<const std::int32_t> tokens;
@@ -25,7 +30,8 @@ struct SequenceInput {
 class LlamaModel {
  public:
   // Reads config.json and model.safetensors. The backend must outlive the model.
-  static LlamaModel load(const std::filesystem::path& directory, Backend& backend);
+  static LlamaModel load(const std::filesystem::path& directory, Backend& backend,
+                         WeightFormat format = WeightFormat::kCompact);
 
   const ModelConfig& config() const { return config_; }
   Backend& backend() const { return *backend_; }

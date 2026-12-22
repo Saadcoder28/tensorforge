@@ -33,6 +33,8 @@ class SafetensorsFile {
 
   // Copies a floating-point tensor into host memory as F32.
   Tensor load_f32(std::string_view name) const;
+  // Copies a tensor into host memory in the type it has in the file.
+  Tensor load(std::string_view name) const;
 
  private:
   std::shared_ptr<const void> mapping_;

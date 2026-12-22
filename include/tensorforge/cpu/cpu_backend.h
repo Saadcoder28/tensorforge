@@ -15,6 +15,7 @@ class CpuBackend final : public Backend {
   DeviceType device() const override { return DeviceType::kCpu; }
   Tensor allocate(DType dtype, Shape shape) override;
   std::span<const std::string_view> variants(Op op) const override;
+  bool supports_bf16_weights() const override { return true; }
   int threads() const { return pool_.size(); }
 
  private:
