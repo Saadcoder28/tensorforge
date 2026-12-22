@@ -63,6 +63,13 @@ Best goodput over eight arrival rates, in requests per second, 600 requests and 
 - **The control behaves.** With no steps, the policies that search the table are within 1 percent of
   the oracle and of each other.
 
+## Known gap in the latency model
+
+`Load` describes an iteration by its rows and total cached tokens. Attention work actually grows with
+query rows times context for each sequence, so a prefill chunk against a long context is
+underestimated. The engine reports predicted and actual time for each iteration, which will show how
+much this matters once real tables exist.
+
 ## What this means for the GPU work
 
 1. Measure latency tables first, before building the full server. Two features decide the outcome:

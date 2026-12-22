@@ -15,8 +15,8 @@ Tokenizer ── generate() ── Sampler          text ⇄ tokens, the decode 
 Each layer uses only the ones below it. `LlamaModel` contains no arithmetic and `cpu/kernels`
 contains no tensors, so a CUDA backend replaces the bottom row and nothing else.
 
-The scheduler in `sched/` stands beside this stack and does not depend on it. `plan_iteration` maps
-queue state and a latency model to the next batch and kernel. Today only the simulator calls it. See
+The scheduler in `sched/` does not depend on this stack. `plan_iteration` maps queue state and a
+latency model to the next batch and kernel. The simulator and `Engine` both call it. See
 [docs/scheduling.md](docs/scheduling.md).
 
 ## Data layout
@@ -48,6 +48,21 @@ attention may see. For each layer:
 The blocks are reserved before any work starts, and the cache lengths advance only after the last
 layer. If a pass throws, every cache still describes the state before it.
 
+## Continuous batching
+
+`Engine` serves many requests at once. Each `step()`:
+
+1. Finishes cancelled requests and returns their cache blocks.
+2. Admits queued requests in arrival order while blocks and batch slots last.
+3. Asks the planner for the next prefill chunks and kernel.
+4. Runs one batched forward pass, then samples a token for each request that is due one.
+5. Streams the tokens and releases finished requests.
+
+`submit` and `cancel` may be called from any thread and only touch a locked queue. Everything else
+belongs to the thread that calls `step`. A full queue makes `submit` return nothing, which is how the
+engine pushes back on callers. Each request has its own sampler, so its output does not depend on
+what it shares a batch with. The tests check that against running every request alone.
+
 ## KV cache memory
 
 `KvBlockPool` allocates all cache memory once and cuts it into blocks of a fixed number of positions,
@@ -71,7 +86,8 @@ implemented, because ignoring one would produce plausible but wrong text.
 
 ## Limits today
 
-- One sequence at a time. The planner exists, but no batched execution or server uses it yet.
+- No server, no prefix sharing between sequences, and no preemption: admission reserves cache for the
+  longest possible output.
 - Llama-architecture checkpoints in a single safetensors file. No RoPE scaling, no biases.
 - F32 arithmetic on the CPU only. BF16 and F16 weights are widened when loaded.
 - Little-endian machines with POSIX memory mapping: Linux and macOS.

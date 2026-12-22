@@ -18,3 +18,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - Iteration planner: a pure function from queue state and a latency model to a batch and a kernel,
   with fixed-budget, deadline and joint policies.
 - Scheduling simulator with open-loop workloads, and `tensorforge-simulate` to compare policies.
+- Paged KV cache: a block pool shared by all sequences, with ownership tracked per sequence.
+- Forward passes over batches that mix prefill and decoding.
+- `Engine`: continuous batching with admission control, backpressure, cancellation and streaming.
+- `tensorforge-bench`, which measures throughput against concurrency.
+
+### Changed
+
+- `LlamaModel::forward` takes a `SequenceCache` from a `KvBlockPool` instead of a `KvCache`.
+- `Backend` gains `gather_rows` and `scatter_rows` in place of `embed`. RoPE takes a position per row,
+  and attention takes a batch description.
