@@ -22,6 +22,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - Forward passes over batches that mix prefill and decoding.
 - `Engine`: continuous batching with admission control, backpressure, cancellation and streaming.
 - `tensorforge-bench`, which measures throughput against concurrency.
+- Prefix cache: requests that start with the same tokens share cache blocks, with least recently used
+  eviction. `tensorforge-bench --shared-tokens` measures it.
 - CUDA backend with every operation the model needs, and five matrix kernels and cuBLAS as run-time
   variants. Not yet run on a GPU.
 - `--device` option for `tensorforge-generate` and `tensorforge-bench`.

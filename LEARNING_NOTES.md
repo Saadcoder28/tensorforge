@@ -262,6 +262,24 @@ that lets FlashAttention keep the scores out of global memory.
 keywords for the host, start one CPU thread per CUDA thread and use a real barrier. ThreadSanitizer then
 reports a missing `__syncthreads()` as a data race. This proves the logic, and says nothing about speed.
 
+## 18. Prefix cache
+
+Keys and values at a position depend only on the tokens up to that position. Two requests that begin with
+the same 480 tokens compute the same 480 rows, so the second can use the first one's.
+
+On this machine, sharing 480 of 512 prompt tokens cut the time to first token from 1,439 ms to 153 ms.
+Prefill work fell 16-fold, from 512 rows to 32, but time fell only 9-fold: a batch of 32 rows still reads
+every weight once, and that cost is spread over fewer rows. Section 3 explains why.
+
+Three details carry the correctness:
+
+- **Only full blocks are shared.** The last, partly filled block is still being written.
+- **The path matters, not just the block.** The same 32 tokens after a different beginning have different
+  keys and values. The tree encodes that, because a node is reached only through its parents.
+- **The newest token is not cached.** It was sampled but never fed back, so its row does not exist yet.
+  A planted bug that ignored this passed the first version of the tests. The fix was a test whose answer
+  ends exactly at a block boundary.
+
 ## Questions to practise
 
 1. Decoding is slower per token than prefill on the same hardware. Why, and what are three remedies?
@@ -281,6 +299,8 @@ reports a missing `__syncthreads()` as a data race. This proves the logic, and s
 15. One request is decoding. Which matrix kernel should run, and what changes at 64 requests?
 16. Eight warps each hold a partial softmax. What must each one share so that the block can combine them?
 17. Why does timing only the matrix products overstate the gain from choosing kernels?
+18. Two identical prompts arrive at the same moment. Does the second one benefit? Should it?
+19. Why evict leaves of the prefix tree and never inner nodes?
 
 ## Build it yourself
 
