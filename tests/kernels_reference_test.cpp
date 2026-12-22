@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -37,16 +38,17 @@ TEST_F(KernelReferenceTest, RmsNorm) {
 }
 
 TEST_F(KernelReferenceTest, Rope) {
-  constexpr std::int64_t kPast = 7;
+  constexpr std::int32_t kPast = 7;
   const Tensor x = load("rope.x");
   const std::int64_t head_dim = x.dim(2);
-  const std::int64_t positions = kPast + x.dim(0);
-  std::vector<float> cos(static_cast<std::size_t>(positions * head_dim / 2));
+  const std::int64_t table_rows = kPast + x.dim(0);
+  std::vector<std::int32_t> positions(static_cast<std::size_t>(x.dim(0)));
+  std::iota(positions.begin(), positions.end(), kPast);
+  std::vector<float> cos(static_cast<std::size_t>(table_rows * head_dim / 2));
   std::vector<float> sin(cos.size());
-  rope_table(cos.data(), sin.data(), positions, head_dim, 100000.0);
+  rope_table(cos.data(), sin.data(), table_rows, head_dim, 100000.0);
   std::vector<float> out(x.host<float>().begin(), x.host<float>().end());
-  apply_rope(out.data(), cos.data() + kPast * head_dim / 2, sin.data() + kPast * head_dim / 2,
-             x.dim(0), x.dim(1), head_dim);
+  apply_rope(out.data(), cos.data(), sin.data(), positions, x.dim(1), head_dim);
   expect_matches(out, "rope.out", 2e-6f);
 }
 
@@ -54,15 +56,13 @@ TEST_F(KernelReferenceTest, GroupedAttentionWithCachedPositions) {
   const Tensor q = load("attention.q");
   const Tensor k = load("attention.k");
   const Tensor v = load("attention.v");
-  const AttentionShape shape{.queries = q.dim(0),
-                             .past = k.dim(0) - q.dim(0),
-                             .heads = q.dim(1),
-                             .kv_heads = k.dim(1),
-                             .head_dim = q.dim(2)};
+  const AttentionShape shape{.heads = q.dim(1), .kv_heads = k.dim(1), .head_dim = q.dim(2)};
+  const std::int32_t block = 0;  // The whole context in one block.
+  const AttentionSequence sequence{q.dim(0), k.dim(0), {&block, 1}};
   ThreadPool pool(2);
   std::vector<float> out(q.host<float>().size());
   attention(q.host<float>().data(), k.host<float>().data(), v.host<float>().data(), out.data(),
-            shape, pool);
+            shape, {{&sequence, 1}, k.dim(0)}, pool);
   expect_matches(out, "attention.out", 2e-6f);
 }
 

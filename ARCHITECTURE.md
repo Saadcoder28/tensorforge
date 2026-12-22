@@ -5,7 +5,7 @@ apps/generate.cpp        command line, ChatML prompt
       │
 Tokenizer ── generate() ── Sampler          text ⇄ tokens, the decode loop, token choice
                  │
-             LlamaModel ── KvCache          order of operations, cached keys and values
+             LlamaModel ── KvBlockPool      order of operations, cached keys and values
                  │
               Backend                       shape checks, kernel choice, timing
                  │
@@ -15,8 +15,8 @@ Tokenizer ── generate() ── Sampler          text ⇄ tokens, the decode 
 Each layer uses only the ones below it. `LlamaModel` contains no arithmetic and `cpu/kernels`
 contains no tensors, so a CUDA backend replaces the bottom row and nothing else.
 
-The scheduler in `sched/` stands beside this stack and does not depend on it. `plan_iteration` maps
-queue state and a latency model to the next batch and kernel. Today only the simulator calls it. See
+The scheduler in `sched/` does not depend on this stack. `plan_iteration` maps queue state and a
+latency model to the next batch and kernel. The simulator and `Engine` both call it. See
 [docs/scheduling.md](docs/scheduling.md).
 
 ## Data layout
@@ -28,23 +28,47 @@ Everything is dense and row-major.
 | Linear weight | `[out, in]` | Checkpoint order. Each output is a dot product of contiguous rows. |
 | Hidden states | `[position, hidden]` | One token's features are contiguous. |
 | Query | `[position, heads, head_dim]` | Same memory as the flat projection output, so no transpose. |
-| Cached key, value | `[position, kv_heads, head_dim]` | New positions append in place. A page is one contiguous block. |
+| Cached key, value | `[block · block_tokens + offset, kv_heads, head_dim]` | A block is contiguous, and any free block fits any sequence. |
 
 ## One forward pass
 
-`LlamaModel::forward` takes any number of tokens and a cache that knows how many positions came
-before. Prefill passes the prompt, chunked prefill passes slices of it, and decoding passes one
-token. For each layer:
+`LlamaModel::forward` takes a batch of sequences, each with any number of new tokens and its own
+cache. Prefill passes a prompt, chunked prefill passes slices of it, and decoding passes one token.
+One batch can mix them. All new tokens become rows of the same matrices, so the linear layers do not
+know that sequences exist. Only three things are per sequence: positions, cache rows and what
+attention may see. For each layer:
 
-1. Normalize the hidden states and project them to query, key and value. Key and value are written
-   directly into the cache.
+1. Normalize the hidden states and project them to query, key and value.
 2. Rotate query and key by their absolute positions.
-3. Attend from the new rows to every cached row at or before each one.
-4. Project back and add to the hidden states.
-5. Normalize again, apply the gated MLP and add.
+3. Store the new keys and values in the cache blocks of their sequence.
+4. Attend from each new row to the cached rows of its own sequence at or before it.
+5. Project back and add to the hidden states.
+6. Normalize again, apply the gated MLP and add.
 
-The cache length advances only after the last layer. If a pass throws, the cache still describes the
-state before it.
+The blocks are reserved before any work starts, and the cache lengths advance only after the last
+layer. If a pass throws, every cache still describes the state before it.
+
+## Continuous batching
+
+`Engine` serves many requests at once. Each `step()`:
+
+1. Finishes cancelled requests and returns their cache blocks.
+2. Admits queued requests in arrival order while blocks and batch slots last.
+3. Asks the planner for the next prefill chunks and kernel.
+4. Runs one batched forward pass, then samples a token for each request that is due one.
+5. Streams the tokens and releases finished requests.
+
+`submit` and `cancel` may be called from any thread and only touch a locked queue. Everything else
+belongs to the thread that calls `step`. A full queue makes `submit` return nothing, which is how the
+engine pushes back on callers. Each request has its own sampler, so its output does not depend on
+what it shares a batch with. The tests check that against running every request alone.
+
+## KV cache memory
+
+`KvBlockPool` allocates all cache memory once and cuts it into blocks of a fixed number of positions,
+each covering every layer. `SequenceCache` holds the blocks of one sequence and returns them when it
+is truncated or destroyed. Fixed-size blocks cannot fragment the pool, and a sequence wastes less
+than one block. Blocks are not shared between sequences yet.
 
 ## Ownership and threads
 
@@ -62,7 +86,8 @@ implemented, because ignoring one would produce plausible but wrong text.
 
 ## Limits today
 
-- One sequence at a time. The planner exists, but no batched execution or server uses it yet.
+- No server, no prefix sharing between sequences, and no preemption: admission reserves cache for the
+  longest possible output.
 - Llama-architecture checkpoints in a single safetensors file. No RoPE scaling, no biases.
 - F32 arithmetic on the CPU only. BF16 and F16 weights are widened when loaded.
 - Little-endian machines with POSIX memory mapping: Linux and macOS.

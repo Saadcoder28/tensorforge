@@ -106,7 +106,8 @@ needs 377 MB, more than the BF16 weights. That is why real servers page, share a
 
 Two details in the code:
 
-- Keys and values are projected directly into cache memory, so there is no append copy.
+- The cache is paged. Blocks of a few positions come from one shared pool, so sequences of different
+  lengths need no contiguous memory. Attention translates position to block, as virtual memory does.
 - The length advances only after every layer has written. `truncate` just lowers the length, which is
   what speculative decoding needs when a guess is rejected.
 
@@ -193,6 +194,34 @@ scheduler picks the chunk (`src/sched/planner.cpp`).
 
 The first results are sobering, and worth being able to explain: see `docs/scheduling.md`.
 
+## 16. Continuous batching
+
+A static batch runs until its longest request finishes, so short requests wait and empty slots do no
+work. Continuous batching rebuilds the batch at every iteration (`src/engine.cpp`).
+
+Prefill and decode rows go through the same matrices in one pass. Linear layers treat rows
+independently, so batching changes no result, and each weight read from memory serves every row.
+Measured with SmolLM2-135M on the 4-thread VM, 128 prompt and 64 new tokens per request, median of
+three runs:
+
+| Concurrent requests | Output tokens per second | Time between tokens |
+|---:|---:|---:|
+| 1 | 30 | 29 ms |
+| 4 | 67 | 46 ms |
+| 16 | 99 | 113 ms |
+
+Throughput triples and each user waits four times as long between tokens. That trade is what the
+scheduler manages. These rates include prefill, so they are lower than pure decoding rates.
+
+Three design choices to be able to defend:
+
+- **Admission reserves the longest possible output.** Nothing running can hit a full cache, but memory
+  for tokens that never come sits idle. The alternative is to admit more and preempt under pressure.
+- **First come, first served.** A large request at the head blocks smaller ones. Letting them overtake
+  raises utilization and can starve the large one.
+- **One thread owns the model.** Other threads only touch a locked queue, so no lock is held while the
+  model runs or a callback is active.
+
 ## Questions to practise
 
 1. Decoding is slower per token than prefill on the same hardware. Why, and what are three remedies?
@@ -205,6 +234,8 @@ The first results are sobering, and worth being able to explain: see `docs/sched
 8. Why can a fixed token budget come within a few percent of an oracle, and when would it not?
 9. Your simulator says 3 percent and the paper needs 10. What do you measure next?
 10. Why does goodput fall, rather than level off, when arrivals exceed capacity?
+11. How large should a cache block be? What gets worse at 1 token, and at 1,024?
+12. A client disconnects while its request is in the running batch. When are its blocks safe to reuse?
 
 ## Build it yourself
 

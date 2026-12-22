@@ -48,12 +48,14 @@ void rope_table(float* cos, float* sin, std::int64_t positions, std::int64_t hea
   }
 }
 
-void apply_rope(float* x, const float* cos, const float* sin, std::int64_t rows, std::int64_t heads,
+void apply_rope(float* x, const float* cos, const float* sin,
+                std::span<const std::int32_t> positions, std::int64_t heads,
                 std::int64_t head_dim) {
   const std::int64_t half = head_dim / 2;
-  for (std::int64_t t = 0; t < rows; ++t) {
-    const float* c = cos + t * half;
-    const float* s = sin + t * half;
+  for (std::int64_t t = 0; t < static_cast<std::int64_t>(positions.size()); ++t) {
+    const std::int64_t position = positions[static_cast<std::size_t>(t)];
+    const float* c = cos + position * half;
+    const float* s = sin + position * half;
     for (std::int64_t h = 0; h < heads; ++h) {
       float* first = x + (t * heads + h) * head_dim;
       float* second = first + half;
@@ -68,35 +70,54 @@ void apply_rope(float* x, const float* cos, const float* sin, std::int64_t rows,
 }
 
 void attention(const float* q, const float* k, const float* v, float* out,
-               const AttentionShape& shape, ThreadPool& pool) {
-  const auto [queries, past, heads, kv_heads, head_dim] = shape;
+               const AttentionShape& shape, const AttentionBatch& batch, ThreadPool& pool) {
+  const auto [heads, kv_heads, head_dim] = shape;
   check(kv_heads > 0 && heads % kv_heads == 0, "attention: kv_heads must divide heads");
   const std::int64_t group = heads / kv_heads;
   const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
 
-  pool.parallel_for(0, queries * heads, 1, [&](std::int64_t begin, std::int64_t end) {
+  // One entry per query row, so that threads can share the rows of all sequences evenly.
+  struct Row {
+    const std::int32_t* blocks;
+    std::int64_t visible;  // Positions this row may read.
+  };
+  std::vector<Row> rows;
+  for (const AttentionSequence& sequence : batch.sequences) {
+    for (std::int64_t t = sequence.rows; t-- > 0;) {
+      rows.push_back({sequence.blocks.data(), sequence.context - t});
+    }
+  }
+
+  const auto tasks = static_cast<std::int64_t>(rows.size()) * heads;
+  pool.parallel_for(0, tasks, 1, [&](std::int64_t begin, std::int64_t end) {
     std::vector<float> scores;
     for (std::int64_t task = begin; task < end; ++task) {
-      const std::int64_t t = task / heads;
-      const std::int64_t h = task % heads;
-      const std::int64_t kv_head = h / group;
-      const std::int64_t visible = past + t + 1;
+      const Row& row = rows[static_cast<std::size_t>(task / heads)];
+      const std::int64_t kv_head = task % heads / group;
       const float* query = q + task * head_dim;
       float* output = out + task * head_dim;
+      // Calls visit(position, cache row) for each visible position, one block at a time.
+      const auto for_each_position = [&](auto&& visit) {
+        for (std::int64_t first = 0; first < row.visible; first += batch.block_tokens) {
+          const std::int64_t base = row.blocks[first / batch.block_tokens] * batch.block_tokens;
+          const std::int64_t count = std::min(batch.block_tokens, row.visible - first);
+          for (std::int64_t i = 0; i < count; ++i) visit(first + i, base + i);
+        }
+      };
 
-      scores.resize(static_cast<std::size_t>(visible));
-      for (std::int64_t s = 0; s < visible; ++s) {
-        const float* key = k + (s * kv_heads + kv_head) * head_dim;
-        scores[static_cast<std::size_t>(s)] = dot(query, key, head_dim) * scale;
-      }
+      scores.resize(static_cast<std::size_t>(row.visible));
+      for_each_position([&](std::int64_t position, std::int64_t cache_row) {
+        const float* key = k + (cache_row * kv_heads + kv_head) * head_dim;
+        scores[static_cast<std::size_t>(position)] = dot(query, key, head_dim) * scale;
+      });
       softmax(scores);
 
       std::fill_n(output, head_dim, 0.0f);
-      for (std::int64_t s = 0; s < visible; ++s) {
-        const float probability = scores[static_cast<std::size_t>(s)];
-        const float* value = v + (s * kv_heads + kv_head) * head_dim;
+      for_each_position([&](std::int64_t position, std::int64_t cache_row) {
+        const float probability = scores[static_cast<std::size_t>(position)];
+        const float* value = v + (cache_row * kv_heads + kv_head) * head_dim;
         for (std::int64_t i = 0; i < head_dim; ++i) output[i] += probability * value[i];
-      }
+      });
     }
   });
 }

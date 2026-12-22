@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "tensorforge/backend.h"
@@ -8,36 +9,73 @@
 
 namespace tensorforge {
 
-// Keys and values of the positions one sequence has already processed.
+// All key/value memory of an engine, cut into blocks of `block_tokens` positions. A block covers
+// those positions in every layer. Fixed-size blocks cannot fragment the pool: any free block fits
+// any sequence, and a sequence wastes less than one block.
 //
-// Each layer holds two [capacity, kv_heads, head_dim] tensors. With the position as the outermost
-// dimension, new rows are appended in place and a run of positions is one contiguous block, which
-// is what a paged cache will need.
-class KvCache {
+// Not thread-safe. The pool must outlive its sequences.
+class KvBlockPool {
  public:
-  KvCache(Backend& backend, const ModelConfig& config, std::int64_t capacity);
+  KvBlockPool(Backend& backend, const ModelConfig& config, std::int64_t blocks,
+              std::int64_t block_tokens);
+  KvBlockPool(const KvBlockPool&) = delete;
+  KvBlockPool& operator=(const KvBlockPool&) = delete;
 
-  std::int64_t length() const { return length_; }
-  std::int64_t capacity() const { return capacity_; }
+  std::int64_t block_tokens() const { return block_tokens_; }
+  std::int64_t total_blocks() const { return total_blocks_; }
+  std::int64_t free_blocks() const { return static_cast<std::int64_t>(free_.size()); }
+  std::int64_t blocks_for(std::int64_t tokens) const;
   std::size_t bytes() const;
 
-  // The first `positions` rows of a layer. Rows past length() are not valid until advance().
-  Tensor keys(std::int64_t layer, std::int64_t positions) const;
-  Tensor values(std::int64_t layer, std::int64_t positions) const;
-
-  // Commits rows that every layer has written. A forward pass that throws never gets here, so the
-  // cache still describes the positions from before it.
-  void advance(std::int64_t positions);
-  // Forgets every position from `length` on, for example after rejected speculative tokens.
-  void truncate(std::int64_t length);
+  // [total_blocks * block_tokens, kv_heads, head_dim]
+  const Tensor& keys(std::int64_t layer) const;
+  const Tensor& values(std::int64_t layer) const;
 
  private:
+  friend class SequenceCache;
   struct Layer {
     Tensor keys;
     Tensor values;
   };
+
   std::vector<Layer> layers_;
-  std::int64_t capacity_;
+  std::vector<std::int32_t> free_;  // A stack, so that recently used blocks are reused first.
+  std::int64_t total_blocks_;
+  std::int64_t block_tokens_;
+};
+
+// The cached positions of one sequence. Owns its blocks and returns them when destroyed.
+class SequenceCache {
+ public:
+  explicit SequenceCache(KvBlockPool& pool) : pool_(&pool) {}
+  ~SequenceCache() { release_from(0); }
+  SequenceCache(SequenceCache&& other) noexcept;
+  SequenceCache& operator=(SequenceCache&& other) noexcept;
+
+  const KvBlockPool& pool() const { return *pool_; }
+  std::int64_t length() const { return length_; }
+  // Positions that fit in the blocks held now.
+  std::int64_t capacity() const;
+  std::span<const std::int32_t> blocks() const { return blocks_; }
+
+  // Makes room for `tokens` positions in total. Takes nothing and returns false if the pool has too
+  // few free blocks.
+  bool try_reserve(std::int64_t tokens);
+  // The row of the pool's tensors that holds `position`, which must be within capacity().
+  std::int32_t row(std::int64_t position) const;
+
+  // Commits rows that every layer has written. A forward pass that throws never gets here, so the
+  // cache still describes the positions from before it.
+  void advance(std::int64_t positions);
+  // Forgets every position from `length` on, for example after rejected speculative tokens, and
+  // returns the blocks that are no longer needed.
+  void truncate(std::int64_t length);
+
+ private:
+  void release_from(std::size_t first_block) noexcept;
+
+  KvBlockPool* pool_;
+  std::vector<std::int32_t> blocks_;
   std::int64_t length_ = 0;
 };
 

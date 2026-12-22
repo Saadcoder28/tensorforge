@@ -34,6 +34,18 @@ struct GenerationResult {
 // Called with each token as soon as it is known. Return false to cancel.
 using TokenCallback = std::function<bool(std::int32_t)>;
 
+// Whether `token` ends a request with these options.
+bool is_stop_token(const ModelConfig& config, const GenerationOptions& options, std::int32_t token);
+
+// Cache positions that a request can use. The last generated token is returned but never fed back,
+// so it needs none.
+std::int64_t max_cache_positions(const ModelConfig& config, const GenerationOptions& options,
+                                 std::int64_t prompt_tokens);
+
+// Throws if the prompt or the options cannot be run by a model with this config.
+void check_request(const ModelConfig& config, const GenerationOptions& options,
+                   std::span<const std::int32_t> prompt);
+
 // Autoregressive generation for one sequence.
 GenerationResult generate(const LlamaModel& model, std::span<const std::int32_t> prompt,
                           const GenerationOptions& options, const TokenCallback& on_token = {});

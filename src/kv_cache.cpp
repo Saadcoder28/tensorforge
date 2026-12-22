@@ -1,38 +1,98 @@
 #include "tensorforge/kv_cache.h"
 
+#include <iterator>
+#include <limits>
+#include <utility>
+
 namespace tensorforge {
 
-KvCache::KvCache(Backend& backend, const ModelConfig& config, std::int64_t capacity)
-    : capacity_(capacity) {
-  check(capacity > 0, "KvCache: capacity must be positive");
-  const Shape shape = {capacity, config.kv_heads, config.head_dim};
+KvBlockPool::KvBlockPool(Backend& backend, const ModelConfig& config, std::int64_t blocks,
+                         std::int64_t block_tokens)
+    : total_blocks_(blocks), block_tokens_(block_tokens) {
+  check(blocks > 0 && block_tokens > 0, "KvBlockPool: sizes must be positive");
+  check(blocks <= std::numeric_limits<std::int32_t>::max() / block_tokens,
+        "KvBlockPool: rows must fit in 32 bits");
+  const Shape shape = {blocks * block_tokens, config.kv_heads, config.head_dim};
   for (std::int64_t layer = 0; layer < config.layers; ++layer) {
     layers_.push_back({backend.allocate(DType::kF32, shape), backend.allocate(DType::kF32, shape)});
   }
+  // The full capacity is set aside here, so returning a block never allocates and cannot throw.
+  free_.reserve(static_cast<std::size_t>(blocks));
+  for (std::int64_t block = blocks; block-- > 0;) free_.push_back(static_cast<std::int32_t>(block));
 }
 
-std::size_t KvCache::bytes() const {
+std::int64_t KvBlockPool::blocks_for(std::int64_t tokens) const {
+  return tokens / block_tokens_ + (tokens % block_tokens_ != 0 ? 1 : 0);
+}
+
+std::size_t KvBlockPool::bytes() const {
   std::size_t total = 0;
   for (const Layer& layer : layers_) total += layer.keys.bytes() + layer.values.bytes();
   return total;
 }
 
-Tensor KvCache::keys(std::int64_t layer, std::int64_t positions) const {
-  return layers_.at(static_cast<std::size_t>(layer)).keys.slice(0, positions);
+const Tensor& KvBlockPool::keys(std::int64_t layer) const {
+  return layers_.at(static_cast<std::size_t>(layer)).keys;
 }
 
-Tensor KvCache::values(std::int64_t layer, std::int64_t positions) const {
-  return layers_.at(static_cast<std::size_t>(layer)).values.slice(0, positions);
+const Tensor& KvBlockPool::values(std::int64_t layer) const {
+  return layers_.at(static_cast<std::size_t>(layer)).values;
 }
 
-void KvCache::advance(std::int64_t positions) {
-  check(positions >= 0 && positions <= capacity_ - length_, "KvCache: out of capacity");
+SequenceCache::SequenceCache(SequenceCache&& other) noexcept
+    : pool_(other.pool_),
+      blocks_(std::exchange(other.blocks_, {})),
+      length_(std::exchange(other.length_, 0)) {}
+
+SequenceCache& SequenceCache::operator=(SequenceCache&& other) noexcept {
+  if (this != &other) {
+    release_from(0);
+    pool_ = other.pool_;
+    blocks_ = std::exchange(other.blocks_, {});
+    length_ = std::exchange(other.length_, 0);
+  }
+  return *this;
+}
+
+std::int64_t SequenceCache::capacity() const {
+  return static_cast<std::int64_t>(blocks_.size()) * pool_->block_tokens();
+}
+
+bool SequenceCache::try_reserve(std::int64_t tokens) {
+  const std::int64_t missing =
+      pool_->blocks_for(tokens) - static_cast<std::int64_t>(blocks_.size());
+  if (missing <= 0) return true;
+  if (missing > pool_->free_blocks()) return false;
+  const auto taken = pool_->free_.end() - missing;
+  blocks_.insert(blocks_.end(), std::make_reverse_iterator(pool_->free_.end()),
+                 std::make_reverse_iterator(taken));
+  pool_->free_.erase(taken, pool_->free_.end());
+  return true;
+}
+
+std::int32_t SequenceCache::row(std::int64_t position) const {
+  check(position >= 0 && position < capacity(), "SequenceCache: position has no block");
+  const std::int64_t size = pool_->block_tokens();
+  const std::int64_t block = blocks_[static_cast<std::size_t>(position / size)];
+  return static_cast<std::int32_t>(block * size + position % size);
+}
+
+void SequenceCache::advance(std::int64_t positions) {
+  check(positions >= 0 && positions <= capacity() - length_, "SequenceCache: out of capacity");
   length_ += positions;
 }
 
-void KvCache::truncate(std::int64_t length) {
-  check(length >= 0 && length <= length_, "KvCache: cannot truncate to a longer length");
+void SequenceCache::truncate(std::int64_t length) {
+  check(length >= 0 && length <= length_, "SequenceCache: cannot truncate to a longer length");
   length_ = length;
+  release_from(static_cast<std::size_t>(pool_->blocks_for(length)));
+}
+
+void SequenceCache::release_from(std::size_t first_block) noexcept {
+  while (blocks_.size() > first_block) {
+    pool_->free_.push_back(blocks_.back());
+    blocks_.pop_back();
+  }
 }
 
 }  // namespace tensorforge

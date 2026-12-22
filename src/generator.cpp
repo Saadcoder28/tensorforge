@@ -28,27 +28,43 @@ const char* finish_reason_name(FinishReason reason) {
   return "unknown";
 }
 
+bool is_stop_token(const ModelConfig& config, const GenerationOptions& options,
+                   std::int32_t token) {
+  const auto contains = [token](const std::vector<std::int32_t>& tokens) {
+    return std::find(tokens.begin(), tokens.end(), token) != tokens.end();
+  };
+  return contains(options.stop_tokens) || (!options.ignore_eos && contains(config.eos_tokens));
+}
+
+std::int64_t max_cache_positions(const ModelConfig& config, const GenerationOptions& options,
+                                 std::int64_t prompt_tokens) {
+  const std::int64_t room = config.max_positions - prompt_tokens;
+  return prompt_tokens + std::min(options.max_new_tokens - 1, room);
+}
+
+void check_request(const ModelConfig& config, const GenerationOptions& options,
+                   std::span<const std::int32_t> prompt) {
+  check(!prompt.empty(), "generate: the prompt is empty");
+  check(static_cast<std::int64_t>(prompt.size()) <= config.max_positions,
+        "generate: the prompt exceeds the model's context");
+  for (std::int32_t token : prompt) {
+    check(token >= 0 && token < config.vocab_size, "generate: token id out of range");
+  }
+  check(options.max_new_tokens > 0, "generate: max_new_tokens must be positive");
+  check(options.prefill_chunk >= 0, "generate: prefill_chunk must be zero or more");
+}
+
 GenerationResult generate(const LlamaModel& model, std::span<const std::int32_t> prompt,
                           const GenerationOptions& options, const TokenCallback& on_token) {
   const ModelConfig& config = model.config();
+  check_request(config, options, prompt);
   const auto prompt_size = static_cast<std::int64_t>(prompt.size());
-  check(prompt_size > 0, "generate: the prompt is empty");
-  check(prompt_size <= config.max_positions, "generate: the prompt exceeds the model's context");
-  check(options.max_new_tokens > 0, "generate: max_new_tokens must be positive");
-  check(options.prefill_chunk >= 0, "generate: prefill_chunk must be zero or more");
-
-  const auto is_stop = [&](std::int32_t token) {
-    const auto contains = [token](const std::vector<std::int32_t>& tokens) {
-      return std::find(tokens.begin(), tokens.end(), token) != tokens.end();
-    };
-    return contains(options.stop_tokens) || (!options.ignore_eos && contains(config.eos_tokens));
-  };
 
   using Clock = std::chrono::steady_clock;
   const Clock::time_point start = Clock::now();
-  // The last generated token is returned but never fed back, so it needs no cache row.
-  const std::int64_t room = config.max_positions - prompt_size;
-  KvCache cache(model.backend(), config, prompt_size + std::min(options.max_new_tokens - 1, room));
+  const std::int64_t positions = max_cache_positions(config, options, prompt_size);
+  KvBlockPool pool(model.backend(), config, /*blocks=*/1, /*block_tokens=*/positions);
+  SequenceCache cache(pool);
   Sampler sampler(options.sampling);
 
   const std::int64_t chunk = options.prefill_chunk > 0 ? options.prefill_chunk : prompt_size;
@@ -64,7 +80,7 @@ GenerationResult generate(const LlamaModel& model, std::span<const std::int32_t>
   GenerationResult result;
   result.time_to_first_token = first - start;
   while (true) {
-    if (is_stop(token)) {
+    if (is_stop_token(config, options, token)) {
       result.finish_reason = FinishReason::kStopToken;
       break;
     }

@@ -13,8 +13,8 @@ The project is building toward GPU serving in which the scheduler chooses the ba
 together, from measured latency. Today it runs on the CPU. That path matches Hugging Face
 Transformers and will be the reference that the CUDA kernels are tested against.
 
-> **Status: early development.** The CPU path works and is tested, and scheduling policies run in
-> simulation. There is no GPU code, batched execution or server yet. See
+> **Status: early development.** The CPU path works and is tested, including continuous batching.
+> Latency-aware scheduling policies run in simulation. There is no GPU code or server yet. See
 > [Project status](#project-status).
 
 **Contents:**
@@ -35,14 +35,15 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Area | State | Details |
 |---|---|---|
 | CPU kernels | Tested | Tiled SIMD linear layers, softmax, RMSNorm, RoPE, grouped-query attention, gated SiLU |
-| Model execution | Tested | Llama forward pass, KV cache with truncation, whole or chunked prefill |
+| Model execution | Tested | Llama forward pass over batches that mix prefill and decoding, paged KV cache |
+| Continuous batching | Tested | Admission control, backpressure, cancellation and per-request streaming |
 | Generation | Tested | Greedy, temperature, top-k and top-p sampling, reproducible seeds, streaming, cancellation |
 | Checkpoint loading | Tested | Memory-mapped safetensors in F32, F16 and BF16 |
 | Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
 | Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
-| Iteration planner and workload simulator | Tested | Evaluated on invented latency profiles only. The engine does not use the planner yet. |
+| Iteration planner and workload simulator | Tested | Drives the engine with a fixed token budget by default. Policies compared on invented latency profiles only. |
 | CUDA and Triton kernels | Planned | Includes tiled, FlashAttention-style attention |
-| Batching, paged KV cache, server, Python bindings | Planned | One sequence runs at a time today |
+| Prefix cache, server, Python bindings | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
 
 "Tested" means covered by the automated suite that CI runs on Linux and macOS.
@@ -167,6 +168,9 @@ int main() {
 }
 ```
 
+`Engine` in `tensorforge/engine.h` runs many requests at once. Call `submit` from any thread and `step`
+from one.
+
 `Backend::set_observer` reports the operation, kernel variant, sizes and duration of every kernel
 call. `Backend::select_variant` switches kernels at run time. Bad input, malformed files and
 unsupported models throw `tensorforge::Error`.
@@ -197,7 +201,10 @@ flowchart TD
   CLI --> TOK["Tokenizer, StreamDecoder"]
   GEN --> SAM["Sampler"]
   GEN --> MODEL["LlamaModel: order of operations"]
-  MODEL --> KV["KvCache"]
+  ENG["Engine: continuous batching"] --> MODEL
+  ENG --> PLAN["plan_iteration"]
+  ENG --> SAM
+  MODEL --> KV["KvBlockPool, SequenceCache"]
   MODEL --> BE["Backend: shape checks, kernel selection, timing"]
   BE --> CPU["CpuBackend, ThreadPool, CPU kernels"]
   BE -.-> CUDA["CUDA backend (planned)"]
@@ -210,9 +217,10 @@ The main design choices are:
   attention kernel without changing the model code.
   [ADR 0001](docs/adr/0001-backend-boundary.md) records the alternatives.
 - **Prefill, chunked prefill and decoding are one function.** `LlamaModel::forward` takes any number
-  of tokens and a cache.
-- **Keys and values are written directly into the cache.** There is no append copy. The cache length
-  advances only after the last layer, so a failed pass leaves the earlier state intact.
+  of tokens for each sequence in a batch.
+- **The cache is paged.** Sequences take fixed-size blocks from one pool, so memory cannot fragment.
+  Cache lengths advance only after the last layer, so a failed pass leaves the earlier state intact.
+  [ADR 0002](docs/adr/0002-paged-cache-and-admission.md) explains admission.
 - **Weights are reused while they are in cache.** The linear kernel works on 256 KB tiles of weights
   and handles four weight rows at a time with 16-lane vectors.
 - **Files are untrusted input.** Every safetensors size and offset is checked before use, and user
@@ -228,7 +236,7 @@ The main design choices are:
 | `src/` | Model, generation, tokenizer and file readers |
 | `src/cpu/` | CPU backend and kernels |
 | `src/sched/` | Latency models, iteration planner and simulator |
-| `apps/` | `tensorforge-generate` and `tensorforge-simulate` |
+| `apps/` | `tensorforge-generate`, `tensorforge-bench` and `tensorforge-simulate` |
 | `tests/` | GoogleTest suite and committed reference data |
 | `tools/` | Model download and reference data generators |
 | `docs/adr/` | Architecture decision records |
@@ -285,6 +293,20 @@ build/release/tensorforge-generate --model models/SmolLM2-135M-Instruct --prompt
   --max-new-tokens 65 --ignore-eos --threads 4 > /dev/null
 ```
 
+With several requests at once, each weight read from memory serves all of them:
+
+| Concurrent requests | Output tokens/s, prefill included | Mean time between tokens |
+|---:|---:|---:|
+| 1 | 30 | 29 ms |
+| 2 | 46 | 34 ms |
+| 4 | 67 | 46 ms |
+| 8 | 84 | 69 ms |
+| 16 | 99 | 113 ms |
+
+Same machine and model, median of three runs on 2026-12-22 with 128 random prompt tokens and 64
+generated tokens per request, all arriving together. Reproduce with
+`build/release/tensorforge-bench --model models/SmolLM2-135M-Instruct`.
+
 Decoding reads all 540 MB of F32 weights for every token, so memory bandwidth limits it. Prefill
 reuses each weight across the whole prompt, which is why it is faster per token and gains more from
 extra threads. [LEARNING_NOTES.md](LEARNING_NOTES.md) works through the arithmetic.
@@ -317,8 +339,8 @@ build/release/tensorforge-simulate --profile stepped
    workloads.
 3. **CUDA backend.** Matrix multiplication, normalization, RoPE and tiled attention, each checked
    against the CPU path and compared with PyTorch and cuBLAS.
-4. **Serving.** GPU memory pool, paged KV cache with prefix reuse, continuous batching, and an
-   OpenAI-compatible streaming server.
+4. **Serving.** Continuous batching and the paged KV cache are done on the CPU. Next are prefix reuse,
+   the GPU memory pool and an OpenAI-compatible streaming server.
 5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.
 6. **Extensions.** Triton kernels, Python bindings, INT8 and INT4, speculative decoding, and
    multi-GPU execution.

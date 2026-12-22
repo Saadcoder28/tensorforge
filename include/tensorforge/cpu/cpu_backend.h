@@ -20,12 +20,16 @@ class CpuBackend final : public Backend {
  private:
   void run_copy_from_host(const Tensor& host, const Tensor& destination) override;
   void run_copy_to_host(const Tensor& source, const Tensor& host) override;
-  void run_embed(const Tensor& table, std::span<const std::int32_t> tokens,
-                 const Tensor& out) override;
+  void run_gather_rows(const Tensor& source, std::span<const std::int32_t> rows,
+                       const Tensor& out) override;
+  void run_scatter_rows(const Tensor& source, std::span<const std::int32_t> rows,
+                        const Tensor& destination) override;
   void run_linear(const Tensor& x, const Tensor& weight, const Tensor& out) override;
   void run_rms_norm(const Tensor& x, const Tensor& weight, float eps, const Tensor& out) override;
-  void run_apply_rope(const Tensor& x, const Tensor& cos, const Tensor& sin) override;
-  void run_attention(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& out) override;
+  void run_apply_rope(const Tensor& x, const Tensor& cos, const Tensor& sin,
+                      std::span<const std::int32_t> positions) override;
+  void run_attention(const Tensor& q, const Tensor& k, const Tensor& v, const AttentionBatch& batch,
+                     const Tensor& out) override;
   void run_gated_silu(const Tensor& gate, const Tensor& up, const Tensor& out) override;
   void run_add(const Tensor& target, const Tensor& value) override;
 

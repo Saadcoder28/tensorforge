@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <span>
 
+#include "tensorforge/attention_batch.h"
 #include "tensorforge/thread_pool.h"
 
 // CPU kernels on raw row-major float arrays. They know nothing about tensors or models, which keeps
@@ -38,25 +39,22 @@ void rms_norm(const float* x, const float* weight, float* out, std::int64_t rows
 void rope_table(float* cos, float* sin, std::int64_t positions, std::int64_t head_dim,
                 double theta);
 
-// Rotates x[rows, heads, head_dim] in place. Row t uses row t of the tables, so callers pass tables
-// that already start at the first position. Element i pairs with element i + head_dim / 2, which is
-// the layout of Hugging Face Llama checkpoints.
-void apply_rope(float* x, const float* cos, const float* sin, std::int64_t rows, std::int64_t heads,
-                std::int64_t head_dim);
+// Rotates x[rows, heads, head_dim] in place. Row t uses row positions[t] of the tables. Element i
+// pairs with element i + head_dim / 2, which is the layout of Hugging Face Llama checkpoints.
+void apply_rope(float* x, const float* cos, const float* sin,
+                std::span<const std::int32_t> positions, std::int64_t heads, std::int64_t head_dim);
 
 struct AttentionShape {
-  std::int64_t queries;   // Query rows. Row t is at absolute position `past + t`.
-  std::int64_t past;      // Cached positions before the first query.
   std::int64_t heads;     // Query heads.
   std::int64_t kv_heads;  // Key and value heads. Must divide `heads`.
   std::int64_t head_dim;
 };
 
-// Causal scaled dot-product attention with grouped key/value heads.
-//   q, out: [queries, heads, head_dim]     k, v: [past + queries, kv_heads, head_dim]
-// The query at position p reads keys 0..p only, so no mask is ever materialized.
+// Causal scaled dot-product attention with grouped key/value heads, over a batch of sequences.
+//   q, out: [total query rows, heads, head_dim]   k, v: [cache rows, kv_heads, head_dim]
+// The query at position p reads its own sequence's keys 0..p only, so no mask is materialized.
 void attention(const float* q, const float* k, const float* v, float* out,
-               const AttentionShape& shape, ThreadPool& pool);
+               const AttentionShape& shape, const AttentionBatch& batch, ThreadPool& pool);
 
 // out[i] = silu(gate[i]) * up[i], where silu(z) = z * sigmoid(z). `out` may alias either input.
 void gated_silu(const float* gate, const float* up, float* out, std::int64_t n);
