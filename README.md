@@ -14,8 +14,11 @@ together, from measured latency. Today it runs on the CPU. That path matches Hug
 Transformers and will be the reference that the CUDA kernels are tested against.
 
 > **Status: early development.** The CPU path works and is tested, from the kernels to an HTTP server
-> with continuous batching. Latency-aware scheduling policies run in simulation. A CUDA backend exists
-> but has not run on a GPU yet. See [Project status](#project-status).
+> with continuous batching. Latency-aware scheduling policies run in simulation.
+>
+> **GPU execution and correctness are unverified.** The CUDA backend compiles, and its kernel source is
+> tested on the CPU, but no part of it has ever run on a GPU. Use `--device cpu` for results you rely on.
+> See [Project status](#project-status).
 
 **Contents:**
 [Status](#project-status) ·
@@ -47,7 +50,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
 | Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
 | Iteration planner and workload simulator | Tested | Drives the engine with a fixed token budget by default. Policies compared on invented latency profiles only. |
-| CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Not yet run on a GPU.** See [docs/gpu.md](docs/gpu.md) |
+| CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Never run on a GPU, so execution, correctness and speed there are unverified.** See [docs/gpu.md](docs/gpu.md) |
 | Kernel profiler | Tested on the CPU | Times every kernel on a model's matrix shapes and feeds the simulator |
 | Triton kernels | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
@@ -141,7 +144,7 @@ OpenAI's client libraries work too, with `http://127.0.0.1:8080/v1` as the base 
 | `--top-p P` | 1 | Sample from the smallest set with probability P. 1 turns it off. |
 | `--seed S` | 0 | Random seed for sampling |
 | `--prefill-chunk N` | 0 | Prompt tokens per forward pass. 0 runs the whole prompt at once. |
-| `--device NAME` | cpu | `cpu`, or `cuda` in a build with the CUDA backend |
+| `--device NAME` | cpu | `cpu`, or `cuda` in a build with the CUDA backend, which is unverified |
 | `--threads N` | 0 | CPU thread count. 0 uses every hardware thread. |
 | `--ignore-eos` | off | Continue after an end-of-sequence token |
 | `--profile` | off | Print the time spent in each operation |
