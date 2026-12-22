@@ -321,6 +321,20 @@ softmax in the middle.
 - **An array in the source need not be in registers.** Registers have no addresses, so an index that the
   compiler cannot resolve forces the array into slow memory. `ptxas -v` shows it as a stack frame.
 
+## 21. Measuring a server
+
+`tensorforge-load` sends each request when it is due, even if earlier ones are still waiting, and counts
+latency from that moment. A client that waits for an answer before it sends the next request would slow
+down together with the server and never show a queue.
+
+On this machine, going from 1 to 4 arrivals per second raised output from 27 to 68 tokens per second,
+while goodput fell from 0.68 to zero. Both numbers are correct. Larger batches use the machine better, and
+everyone waits longer. That is why a throughput figure without a latency target says little.
+
+With 40 requests, p99 is simply the slowest one. The three seeds disagreed by a factor of three on goodput
+at 2 arrivals per second, near the limit of the machine, where small differences in arrival times decide
+whether a queue builds up. Conclusions about schedulers will need far more requests than this.
+
 ## Questions to practise
 
 1. Decoding is slower per token than prefill on the same hardware. Why, and what are three remedies?
@@ -345,6 +359,7 @@ softmax in the middle.
 20. One client reads its stream very slowly. What fills up, in which order, and what bounds it?
 21. Why does the server refuse the `stop` parameter instead of ignoring it?
 22. When is tiled attention slower than one row at a time? How would you find the crossover?
+23. Tokens per second went up and goodput went to zero. Explain it to a product manager.
 
 ## Build it yourself
 
