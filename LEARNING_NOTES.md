@@ -280,6 +280,30 @@ Three details carry the correctness:
   A planted bug that ignored this passed the first version of the tests. The fix was a test whose answer
   ends exactly at a block boundary.
 
+## 19. Serving over HTTP
+
+A completed answer needs only a request and a response. Streaming adds *server-sent events*: the response
+never states a length, each piece is a line `data: {...}` followed by an empty line, and the stream ends
+with `data: [DONE]`.
+
+The design question is who waits for whom.
+
+- **The engine waits for nobody.** It appends each token to the request's own queue and goes on. If it
+  wrote to sockets itself, one client on a bad connection would stall the whole batch.
+- **Each connection waits for its queue,** with a 100 ms limit, so that it also notices a client that
+  hung up. Finding that out matters: an abandoned request would otherwise hold cache memory and a place in
+  the batch until its last token.
+- **An idle engine sleeps** on a condition variable. The flag that wakes it is cleared *before* the queue
+  is checked. Cleared afterwards, a request arriving in between would wait forever.
+
+Overload needs an answer as well. A queue without a limit turns it into ever longer waits, until every
+client has given up on the answers being computed. Refusing early with status 503 keeps the accepted
+requests fast.
+
+A planted bug that did not cancel abandoned requests passed the first version of the tests. The test
+allowed 200 iterations, but the test model's context of 128 tokens ends every request before that. It
+now allows 100.
+
 ## Questions to practise
 
 1. Decoding is slower per token than prefill on the same hardware. Why, and what are three remedies?
@@ -301,6 +325,8 @@ Three details carry the correctness:
 17. Why does timing only the matrix products overstate the gain from choosing kernels?
 18. Two identical prompts arrive at the same moment. Does the second one benefit? Should it?
 19. Why evict leaves of the prefix tree and never inner nodes?
+20. One client reads its stream very slowly. What fills up, in which order, and what bounds it?
+21. Why does the server refuse the `stop` parameter instead of ignoring it?
 
 ## Build it yourself
 

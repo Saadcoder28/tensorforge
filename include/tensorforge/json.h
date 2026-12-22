@@ -7,7 +7,7 @@
 #include <variant>
 #include <vector>
 
-// A small strict JSON (RFC 8259) reader, enough for model metadata and tokenizer files.
+// A small strict JSON (RFC 8259) reader for model metadata, tokenizer files and requests.
 namespace tensorforge::json {
 
 struct Member;
@@ -62,5 +62,9 @@ struct Member {
 
 Value parse(std::string_view text);
 Value parse_file(const std::filesystem::path& path);
+
+// `text` as a JSON string, with the quotes. Bytes that are not valid UTF-8 become U+FFFD, because
+// JSON must be valid UTF-8.
+std::string quote(std::string_view text);
 
 }  // namespace tensorforge::json

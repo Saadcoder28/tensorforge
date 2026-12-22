@@ -64,6 +64,21 @@ belongs to the thread that calls `step`. A full queue makes `submit` return noth
 engine pushes back on callers. Each request has its own sampler, so its output does not depend on
 what it shares a batch with. The tests check that against running every request alone.
 
+## HTTP server
+
+`Server` puts `Engine` behind OpenAI's completion endpoints. One thread accepts connections, one runs the
+engine, and each connection has its own.
+
+1. `HttpRequestParser` turns bytes into a request, and `parse_completion_request` turns its JSON into
+   tokens and options. Both are pure and refuse what they do not implement.
+2. The connection's thread submits the request and wakes the engine thread, which sleeps when idle.
+3. The engine's callbacks append tokens to an `Exchange` that belongs to the request. They never touch a
+   socket.
+4. The connection's thread takes the tokens, decodes them to text and sends it. If the client has gone, it
+   cancels the request.
+
+See [ADR 0004](docs/adr/0004-http-server.md).
+
 ## KV cache memory
 
 `KvBlockPool` allocates all cache memory once and cuts it into blocks of a fixed number of positions,
@@ -93,8 +108,8 @@ implemented, because ignoring one would produce plausible but wrong text.
 
 ## Limits today
 
-- No server and no preemption: admission reserves cache for the
-  longest possible output.
+- No preemption: admission reserves cache for the longest possible output.
+- The server has no stop strings, no TLS and no authentication, and one connection per request.
 - Llama-architecture checkpoints in a single safetensors file. No RoPE scaling, no biases.
 - F32 arithmetic only. The CUDA backend is untested on hardware. BF16 and F16 weights are widened when loaded.
 - Little-endian machines with POSIX memory mapping: Linux and macOS.

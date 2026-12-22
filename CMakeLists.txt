@@ -30,6 +30,7 @@ endif()
 
 add_library(tensorforge
   src/backend.cpp
+  src/chat.cpp
   src/cpu/cpu_backend.cpp
   src/cpu/linear.cpp
   src/cpu/transformer_ops.cpp
@@ -47,6 +48,9 @@ add_library(tensorforge
   src/sched/linear_profile.cpp
   src/sched/planner.cpp
   src/sched/simulator.cpp
+  src/server/api.cpp
+  src/server/http.cpp
+  src/server/server.cpp
   src/tensor.cpp
   src/thread_pool.cpp
   src/tokenizer.cpp
@@ -66,7 +70,7 @@ if(TENSORFORGE_CUDA)
   target_link_libraries(tensorforge PRIVATE CUDA::cudart_static CUDA::cublas)
 endif()
 
-foreach(app bench generate profile simulate)
+foreach(app bench generate profile serve simulate)
   add_executable(tensorforge-${app} apps/${app}.cpp)
   target_link_libraries(tensorforge-${app} PRIVATE tensorforge)
   tensorforge_set_flags(tensorforge-${app})
