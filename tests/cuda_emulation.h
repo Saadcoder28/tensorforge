@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <barrier>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -42,11 +43,10 @@ namespace emulation {
 
 inline constexpr int kLanes = 32;
 
-// Unlike std::barrier, this always sleeps while it waits. There are many more threads than cores
-// here, and the polling in some standard libraries then makes a test take minutes.
-class Barrier {
+// A barrier that always sleeps while it waits.
+class SleepingBarrier {
  public:
-  explicit Barrier(int threads) : threads_(threads), missing_(threads) {}
+  explicit SleepingBarrier(int threads) : threads_(threads), missing_(threads) {}
 
   void arrive_and_wait() {
     std::unique_lock lock(mutex_);
@@ -69,10 +69,19 @@ class Barrier {
   unsigned phase_ = 0;
 };
 
+// There are many more threads than cores here. std::barrier copes well with that on Linux, but with
+// it some of these tests took minutes on macOS.
+#ifdef __APPLE__
+using Barrier = SleepingBarrier;
+#else
+using Barrier = std::barrier<>;
+#endif
+
 struct Warp {
   Barrier barrier{kLanes};
-  float values[kLanes] = {};
+  float values[2][kLanes] = {};  // Used in turn by successive shuffles.
 };
+inline thread_local unsigned shuffles = 0;
 inline thread_local Barrier* block_barrier = nullptr;
 inline thread_local Warp* warp = nullptr;
 inline std::atomic<int> misaligned_loads = 0;
@@ -108,11 +117,13 @@ inline void __syncthreads() { emulation::block_barrier->arrive_and_wait(); }
 inline float __shfl_xor_sync(unsigned /*mask*/, float value, int distance) {
   emulation::Warp& warp = *emulation::warp;
   const int lane = static_cast<int>(threadIdx.x) % emulation::kLanes;
-  warp.values[lane] = value;
+  // Everyone writes, waits, and reads. A second wait after reading is not needed: these slots are
+  // only written again two shuffles later, and nobody gets past the next shuffle before all have
+  // read.
+  float* const values = warp.values[emulation::shuffles++ % 2];
+  values[lane] = value;
   warp.barrier.arrive_and_wait();
-  const float result = warp.values[lane ^ distance];
-  warp.barrier.arrive_and_wait();
-  return result;
+  return values[lane ^ distance];
 }
 
 // A GPU faults on a misaligned 128-bit load. Here it is counted, so that a test can fail cleanly.
