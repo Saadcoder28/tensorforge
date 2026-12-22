@@ -45,7 +45,7 @@ target_compile_definitions(tensorforge_tests PRIVATE
 tensorforge_set_flags(tensorforge_tests)
 
 include(GoogleTest)
-gtest_discover_tests(tensorforge_tests DISCOVERY_TIMEOUT 60)
+gtest_discover_tests(tensorforge_tests DISCOVERY_TIMEOUT 60 PROPERTIES TIMEOUT 600)
 
 # The command-line tool, end to end. The model has random weights, so only the statistics and the
 # error handling are checked.
