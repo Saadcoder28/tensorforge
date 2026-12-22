@@ -16,8 +16,11 @@
 //
 // It supports the subset of CUDA that the kernels use. Kernels that call __syncthreads() must not
 // return early on some threads only.
-#define __global__ inline
-#define __device__ inline
+//
+// The emulated kernels need internal linkage. In a CUDA build, nvcc gives the function that
+// launches a kernel the same name, and the linker would silently merge the two.
+#define __global__ static
+#define __device__ static
 // Blocks run one after another, so a static variable is shared by exactly the threads of a block.
 #define __shared__ static
 
