@@ -52,6 +52,7 @@ jobs:
       - run: cmake --preset cuda -G Ninja
       - run: cmake --build --preset cuda
       - run: ctest --preset cuda
+      - run: tools/gpu_session.sh --rehearse
 
   python:
     name: Python on ${{ matrix.os }}

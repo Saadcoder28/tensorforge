@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 #include <tuple>
 
@@ -65,7 +66,8 @@ TEST_P(CudaLinearTest, EveryVariantIsWithinTheErrorBound) {
 INSTANTIATE_TEST_SUITE_P(Sizes, CudaLinearTest,
                          testing::Values(std::tuple{1, 1, 1}, std::tuple{3, 15, 9},
                                          std::tuple{5, 36, 130}, std::tuple{65, 20, 7},
-                                         std::tuple{1, 576, 1536}, std::tuple{130, 576, 577}));
+                                         std::tuple{1, 576, 1536}, std::tuple{130, 576, 577},
+                                         std::tuple{257, 1536, 576}));
 
 // A slice that starts at an odd element is not aligned for 128-bit loads.
 TEST_F(CudaBackendTest, LinearAcceptsUnalignedViews) {
@@ -116,6 +118,13 @@ TEST_F(CudaBackendTest, TinyLlama) {
     backend.select_variant(Op::kLinear, variant);
     testing_support::check_tiny_llama(backend);
   }
+}
+
+TEST_F(CudaBackendTest, PretrainedModel) {
+  const char* directory = std::getenv("TENSORFORGE_MODEL_DIR");
+  if (directory == nullptr) GTEST_SKIP() << "TENSORFORGE_MODEL_DIR is not set";
+  CudaBackend backend;
+  EXPECT_LT(testing_support::largest_pretrained_difference(backend, directory, 300, 8), 1e-3f);
 }
 
 }  // namespace

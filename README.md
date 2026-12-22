@@ -51,7 +51,8 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
 | Iteration planner and workload simulator | Tested | Drives the engine with a fixed token budget by default. Policies compared on invented latency profiles only. |
 | CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Never run on a GPU, so execution, correctness and speed there are unverified.** See [docs/gpu.md](docs/gpu.md) |
-| Kernel profiler | Tested on the CPU | Times every kernel on a model's matrix shapes and feeds the simulator |
+| Kernel profiler | Tested on the CPU | Times every matrix and attention kernel on a model's shapes and feeds the simulator |
+| GPU session script | Rehearsed without a GPU | Build, correctness, timings and hardware counters in one run |
 | Triton kernels | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
 

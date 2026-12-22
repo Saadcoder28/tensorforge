@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "backend_check.h"
 #include "tensorforge/cpu/cpu_backend.h"
 #include "tensorforge/generator.h"
 #include "tensorforge/json.h"
@@ -66,6 +67,14 @@ TEST(ModelReferenceTest, TokensLogitsAndGreedyTextMatchTransformers) {
   }
   std::printf("largest logit difference: %g\n", static_cast<double>(largest));
   EXPECT_LT(largest, 1e-3f);
+}
+
+// The check that a GPU has to pass. The kernels of the CPU backend must pass it too.
+TEST(ModelReferenceTest, CpuKernelsAgreeOnAPretrainedModel) {
+  const char* directory = std::getenv("TENSORFORGE_MODEL_DIR");
+  if (directory == nullptr) GTEST_SKIP() << "TENSORFORGE_MODEL_DIR is not set";
+  cpu::CpuBackend backend;
+  EXPECT_LT(testing_support::largest_pretrained_difference(backend, directory, 300, 8), 1e-3f);
 }
 
 }  // namespace
