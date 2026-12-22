@@ -32,6 +32,9 @@ add_executable(tensorforge_tests
 )
 if(TENSORFORGE_CUDA)
   target_sources(tensorforge_tests PRIVATE cuda_backend_test.cpp)
+else()
+  # Plain C++ that the emulated kernels need. The library contains it only with CUDA.
+  target_sources(tensorforge_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/cuda/attention_layout.cpp)
 endif()
 target_link_libraries(tensorforge_tests PRIVATE tensorforge GTest::gtest_main)
 # The CUDA kernels are internal, and one test runs their source on the host.
@@ -52,6 +55,11 @@ set_tests_properties(cli_generates PROPERTIES PASS_REGULAR_EXPRESSION "generated
 add_test(NAME cli_rejects_unknown_option COMMAND tensorforge-generate --bogus)
 set_tests_properties(cli_rejects_unknown_option PROPERTIES
   PASS_REGULAR_EXPRESSION "error: unknown option --bogus")
+add_test(NAME cli_rejects_unknown_device
+  COMMAND tensorforge-generate --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama --prompt x
+          --device toaster)
+set_tests_properties(cli_rejects_unknown_device PROPERTIES
+  PASS_REGULAR_EXPRESSION "error: unknown device toaster")
 add_test(NAME cli_simulates COMMAND tensorforge-simulate --requests 20 --seeds 1)
 set_tests_properties(cli_simulates PROPERTIES PASS_REGULAR_EXPRESSION "oracle,9,")
 add_test(NAME cli_benchmarks

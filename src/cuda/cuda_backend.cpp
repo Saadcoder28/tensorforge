@@ -9,7 +9,7 @@
 #include <string>
 #include <utility>
 
-#include "cuda/linear.h"
+#include "cuda/kernels.h"
 
 namespace tensorforge::cuda {
 namespace {
@@ -29,9 +29,8 @@ int to_int(std::int64_t value) {
   return static_cast<int>(value);
 }
 
-[[noreturn]] void not_implemented(Op op) {
-  throw Error(std::string("cuda: ") + op_name(op) + " is not implemented yet");
-}
+const float* input(const Tensor& tensor) { return static_cast<const float*>(tensor.raw()); }
+float* output(const Tensor& tensor) { return static_cast<float*>(tensor.raw()); }
 
 constexpr std::string_view kLinearVariants[] = {"tiled_64", "tiled_32", "tiled_128",
                                                 "dot",      "naive",    "cublas"};
@@ -74,15 +73,46 @@ class CudaBackend::Stream {
   cudaStream_t get() const { return stream_; }
   cublasHandle_t cublas() const { return cublas_; }
 
+  // Queues a copy of host values that the caller may discard right away. They wait in pinned
+  // memory, which the GPU reads by itself, so this only blocks when that memory is used up.
+  void upload(std::span<const std::int32_t> values, void* destination) {
+    if (values.size() > staging_size_ - staged_) {
+      check_cuda(cudaStreamSynchronize(stream_), "cuda: staging");
+      staged_ = 0;
+      if (values.size() > staging_size_) {
+        cudaFreeHost(staging_);
+        staging_ = nullptr;
+        staging_size_ = 0;
+        const std::size_t size = std::max(values.size(), kMinStaging);
+        void* memory = nullptr;
+        check_cuda(cudaMallocHost(&memory, size * sizeof(std::int32_t)), "cuda: pinned memory");
+        staging_ = static_cast<std::int32_t*>(memory);
+        staging_size_ = size;
+      }
+    }
+    std::int32_t* staged = staging_ + staged_;
+    std::ranges::copy(values, staged);
+    staged_ += values.size();
+    check_cuda(
+        cudaMemcpyAsync(destination, staged, values.size_bytes(), cudaMemcpyHostToDevice, stream_),
+        "cuda: upload");
+  }
+
  private:
   void release() {
     cudaStreamSynchronize(stream_);
     if (cublas_ != nullptr) cublasDestroy(cublas_);
     cudaStreamDestroy(stream_);
+    cudaFreeHost(staging_);
   }
+
+  static constexpr std::size_t kMinStaging = 1 << 20;
 
   cudaStream_t stream_ = nullptr;
   cublasHandle_t cublas_ = nullptr;
+  std::int32_t* staging_ = nullptr;
+  std::size_t staging_size_ = 0;
+  std::size_t staged_ = 0;  // Values written since the last synchronization.
 };
 
 CudaBackend::CudaBackend() : stream_(std::make_shared<Stream>()) {}
@@ -107,9 +137,13 @@ void CudaBackend::synchronize() {
 }
 
 std::span<const std::string_view> CudaBackend::variants(Op op) const {
-  static constexpr std::string_view kMissing[] = {"unimplemented"};
+  static constexpr std::string_view kAttention[] = {"online"};
+  static constexpr std::string_view kOther[] = {"elementwise"};
+  static constexpr std::string_view kRmsNorm[] = {"warp"};
   if (op == Op::kLinear) return kLinearVariants;
-  return kMissing;
+  if (op == Op::kAttention) return kAttention;
+  if (op == Op::kRmsNorm) return kRmsNorm;
+  return kOther;
 }
 
 void CudaBackend::run_copy_from_host(const Tensor& host, const Tensor& destination) {
@@ -130,15 +164,15 @@ void CudaBackend::run_copy_to_host(const Tensor& source, const Tensor& host) {
 
 void CudaBackend::run_linear(const Tensor& x, const Tensor& weight, const Tensor& out) {
   if (out.size() == 0) return;
-  const LinearArguments arguments{.x = static_cast<const float*>(x.raw()),
-                                  .w = static_cast<const float*>(weight.raw()),
-                                  .out = static_cast<float*>(out.raw()),
+  const LinearArguments arguments{.x = input(x),
+                                  .w = input(weight),
+                                  .out = output(out),
                                   .rows = to_int(x.dim(0)),
                                   .in_dim = to_int(x.dim(1)),
                                   .out_dim = to_int(weight.dim(0))};
   const std::size_t variant = variant_index(Op::kLinear);
   if (variant != kCublas) {
-    launch_linear(static_cast<LinearKernel>(variant), arguments, stream_->get());
+    KernelQueue(stream_->get()).linear(static_cast<LinearKernel>(variant), arguments);
     check_cuda(cudaGetLastError(), "cuda: linear");
     return;
   }
@@ -152,26 +186,94 @@ void CudaBackend::run_linear(const Tensor& x, const Tensor& weight, const Tensor
                "cublas: sgemm");
 }
 
-void CudaBackend::run_gather_rows(const Tensor&, std::span<const std::int32_t>, const Tensor&) {
-  not_implemented(Op::kGatherRows);
+Tensor CudaBackend::upload_indices(std::span<const std::int32_t> values) {
+  Tensor indices = allocate(DType::kI32, {static_cast<std::int64_t>(values.size())});
+  stream_->upload(values, indices.raw());
+  return indices;
 }
-void CudaBackend::run_scatter_rows(const Tensor&, std::span<const std::int32_t>, const Tensor&) {
-  not_implemented(Op::kScatterRows);
+
+void CudaBackend::copy_rows(bool scatter, const Tensor& source, std::span<const std::int32_t> rows,
+                            const Tensor& out) {
+  const std::int64_t size = scatter ? source.size() : out.size();
+  if (size == 0) return;
+  const auto count = static_cast<std::int64_t>(rows.size());
+  const Tensor indices = upload_indices(rows);
+  KernelQueue(stream_->get())
+      .copy_rows({.scatter = scatter,
+                  .source = input(source),
+                  .rows = static_cast<const int*>(indices.raw()),
+                  .out = output(out),
+                  .count = to_int(count),
+                  .width = to_int(size / count)});
+  check_cuda(cudaGetLastError(), "cuda: copy rows");
 }
-void CudaBackend::run_rms_norm(const Tensor&, const Tensor&, float, const Tensor&) {
-  not_implemented(Op::kRmsNorm);
+
+void CudaBackend::run_gather_rows(const Tensor& source, std::span<const std::int32_t> rows,
+                                  const Tensor& out) {
+  copy_rows(false, source, rows, out);
 }
-void CudaBackend::run_apply_rope(const Tensor&, const Tensor&, const Tensor&,
-                                 std::span<const std::int32_t>) {
-  not_implemented(Op::kRope);
+
+void CudaBackend::run_scatter_rows(const Tensor& source, std::span<const std::int32_t> rows,
+                                   const Tensor& destination) {
+  copy_rows(true, source, rows, destination);
 }
-void CudaBackend::run_attention(const Tensor&, const Tensor&, const Tensor&, const AttentionBatch&,
-                                const Tensor&) {
-  not_implemented(Op::kAttention);
+
+void CudaBackend::run_rms_norm(const Tensor& x, const Tensor& weight, float eps,
+                               const Tensor& out) {
+  if (out.size() == 0) return;
+  KernelQueue(stream_->get())
+      .rms_norm({.x = input(x),
+                 .weight = input(weight),
+                 .out = output(out),
+                 .rows = to_int(x.dim(0)),
+                 .dim = to_int(x.dim(1)),
+                 .eps = eps});
+  check_cuda(cudaGetLastError(), "cuda: rms_norm");
 }
-void CudaBackend::run_gated_silu(const Tensor&, const Tensor&, const Tensor&) {
-  not_implemented(Op::kGatedSilu);
+
+void CudaBackend::run_apply_rope(const Tensor& x, const Tensor& cos, const Tensor& sin,
+                                 std::span<const std::int32_t> positions) {
+  if (x.size() == 0) return;
+  const Tensor indices = upload_indices(positions);
+  KernelQueue(stream_->get())
+      .rope({.x = output(x),
+             .cos = input(cos),
+             .sin = input(sin),
+             .positions = static_cast<const int*>(indices.raw()),
+             .rows = to_int(x.dim(0)),
+             .heads = to_int(x.dim(1)),
+             .half = to_int(x.dim(2) / 2)});
+  check_cuda(cudaGetLastError(), "cuda: rope");
 }
-void CudaBackend::run_add(const Tensor&, const Tensor&) { not_implemented(Op::kAdd); }
+
+void CudaBackend::run_attention(const Tensor& q, const Tensor& k, const Tensor& v,
+                                const AttentionBatch& batch, const Tensor& out) {
+  if (out.size() == 0) return;
+  const Tensor layout = upload_indices(attention_layout(batch));
+  KernelQueue(stream_->get())
+      .attention({.q = input(q),
+                  .k = input(k),
+                  .v = input(v),
+                  .out = output(out),
+                  .layout = static_cast<const int*>(layout.raw()),
+                  .rows = to_int(q.dim(0)),
+                  .block_tokens = to_int(batch.block_tokens),
+                  .heads = to_int(q.dim(1)),
+                  .kv_heads = to_int(k.dim(1)),
+                  .head_dim = to_int(q.dim(2))});
+  check_cuda(cudaGetLastError(), "cuda: attention");
+}
+
+void CudaBackend::run_gated_silu(const Tensor& gate, const Tensor& up, const Tensor& out) {
+  if (out.size() == 0) return;
+  KernelQueue(stream_->get()).gated_silu(input(gate), input(up), output(out), out.size());
+  check_cuda(cudaGetLastError(), "cuda: gated_silu");
+}
+
+void CudaBackend::run_add(const Tensor& target, const Tensor& value) {
+  if (target.size() == 0) return;
+  KernelQueue(stream_->get()).add(output(target), input(value), target.size());
+  check_cuda(cudaGetLastError(), "cuda: add");
+}
 
 }  // namespace tensorforge::cuda

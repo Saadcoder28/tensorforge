@@ -1,5 +1,7 @@
 #pragma once
 
+#include <math.h>  // For expf and sqrtf in the global namespace, as in CUDA.
+
 #include <algorithm>
 #include <atomic>
 #include <barrier>
@@ -49,29 +51,33 @@ inline thread_local std::barrier<>* block_barrier = nullptr;
 inline thread_local Warp* warp = nullptr;
 inline std::atomic<int> misaligned_loads = 0;
 
-// Calls `kernel` once per thread of each block. `threads` must be a multiple of the warp size.
-template <typename Kernel>
-void launch(Index grid, int threads, const Kernel& kernel) {
-  std::barrier<> barrier(threads);
-  std::vector<std::unique_ptr<Warp>> warps;
-  for (int i = 0; i < threads; i += kLanes) warps.push_back(std::make_unique<Warp>());
-  std::vector<std::thread> workers;
-  for (int i = 0; i < threads; ++i) {
-    workers.emplace_back([&, i] {
-      threadIdx = {static_cast<unsigned>(i), 0};
-      block_barrier = &barrier;
-      warp = warps[static_cast<std::size_t>(i / kLanes)].get();
-      for (unsigned y = 0; y < grid.y; ++y) {
-        for (unsigned x = 0; x < grid.x; ++x) {
-          blockIdx = {x, y};
-          kernel();
-          barrier.arrive_and_wait();
+// Stands in for the <<<>>> syntax and returns when the kernel is done. `threads` must be a multiple
+// of the warp size.
+struct Launch {
+  template <typename... Parameters, typename... Arguments>
+  void operator()(unsigned blocks_x, unsigned blocks_y, int threads, void (*kernel)(Parameters...),
+                  Arguments... arguments) const {
+    std::barrier<> barrier(threads);
+    std::vector<std::unique_ptr<Warp>> warps;
+    for (int i = 0; i < threads; i += kLanes) warps.push_back(std::make_unique<Warp>());
+    std::vector<std::thread> workers;
+    for (int i = 0; i < threads; ++i) {
+      workers.emplace_back([&, i] {
+        threadIdx = {static_cast<unsigned>(i), 0};
+        block_barrier = &barrier;
+        warp = warps[static_cast<std::size_t>(i / kLanes)].get();
+        for (unsigned y = 0; y < blocks_y; ++y) {
+          for (unsigned x = 0; x < blocks_x; ++x) {
+            blockIdx = {x, y};
+            kernel(arguments...);
+            barrier.arrive_and_wait();
+          }
         }
-      }
-    });
+      });
+    }
+    for (std::thread& worker : workers) worker.join();
   }
-  for (std::thread& worker : workers) worker.join();
-}
+};
 
 }  // namespace emulation
 

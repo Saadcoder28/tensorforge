@@ -6,20 +6,14 @@
 #include <string>
 #include <tuple>
 
-#include "linear_check.h"
+#include "backend_check.h"
 
 // These tests need a GPU, and skip themselves without one.
 namespace tensorforge::cuda {
 namespace {
 
 using testing_support::expect_linear;
-using testing_support::random_values;
-
-Tensor random_tensor(Shape shape, unsigned seed) {
-  const Tensor tensor = make_host_tensor(DType::kF32, std::move(shape));
-  std::ranges::copy(random_values(tensor.size(), seed), tensor.host<float>().begin());
-  return tensor;
-}
+using testing_support::random_tensor;
 
 class CudaBackendTest : public testing::Test {
  protected:
@@ -90,6 +84,36 @@ TEST_F(CudaBackendTest, LinearAcceptsUnalignedViews) {
     backend.copy_to_host(device_out, out);
     expect_linear(storage.host<float>().data() + 1, w.host<float>().data(),
                   out.host<float>().data(), 4, kIn, 9);
+  }
+}
+
+// The same checks that the emulated kernels pass on the host.
+TEST_F(CudaBackendTest, RowCopies) {
+  CudaBackend backend;
+  testing_support::check_row_copies(backend);
+}
+TEST_F(CudaBackendTest, Elementwise) {
+  CudaBackend backend;
+  testing_support::check_elementwise(backend);
+}
+TEST_F(CudaBackendTest, RmsNorm) {
+  CudaBackend backend;
+  testing_support::check_rms_norm(backend);
+}
+TEST_F(CudaBackendTest, Rope) {
+  CudaBackend backend;
+  testing_support::check_rope(backend);
+}
+TEST_F(CudaBackendTest, Attention) {
+  CudaBackend backend;
+  testing_support::check_attention(backend);
+}
+TEST_F(CudaBackendTest, TinyLlama) {
+  CudaBackend backend;
+  for (std::string_view variant : backend.variants(Op::kLinear)) {
+    SCOPED_TRACE(std::string(variant));
+    backend.select_variant(Op::kLinear, variant);
+    testing_support::check_tiny_llama(backend);
   }
 }
 
