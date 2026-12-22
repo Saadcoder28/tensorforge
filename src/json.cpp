@@ -1,6 +1,7 @@
 #include "tensorforge/json.h"
 
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <locale>
@@ -288,6 +289,25 @@ Value parse_file(const std::filesystem::path& path) {
   } catch (const Error& error) {
     throw Error(path.string() + ": " + error.what());
   }
+}
+
+std::string quote(std::string_view text) {
+  std::string json = "\"";
+  for (std::size_t i = 0; i < text.size();) {
+    const Codepoint codepoint = decode_utf8(text, i);
+    i += codepoint.length;
+    if (codepoint.value == U'"' || codepoint.value == U'\\') {
+      json += '\\';
+      json += static_cast<char>(codepoint.value);
+    } else if (codepoint.value < 0x20) {
+      char escape[8];
+      std::snprintf(escape, sizeof(escape), "\\u%04x", static_cast<unsigned>(codepoint.value));
+      json += escape;
+    } else {
+      append_utf8(json, codepoint.value);
+    }
+  }
+  return json + '"';
 }
 
 }  // namespace tensorforge::json

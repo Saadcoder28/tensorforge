@@ -30,6 +30,7 @@ endif()
 
 add_library(tensorforge
   src/backend.cpp
+  src/chat.cpp
   src/cpu/cpu_backend.cpp
   src/cpu/linear.cpp
   src/cpu/transformer_ops.cpp

@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "tensorforge/chat.h"
 #include "tensorforge/generator.h"
 #include "tensorforge/llama.h"
 #include "tensorforge/make_backend.h"
@@ -39,7 +40,7 @@ constexpr const char* kUsage = R"(Usage: tensorforge-generate --model DIR --prom
 struct Arguments {
   std::string model;
   std::optional<std::string> prompt;
-  std::string system = "You are a helpful AI assistant named SmolLM, trained by Hugging Face";
+  std::optional<std::string> system;
   bool chat = false;
   bool profile = false;
   bool help = false;
@@ -119,27 +120,12 @@ Arguments parse_arguments(int argc, char** argv) {
 
 std::vector<TokenId> build_prompt(const Tokenizer& tokenizer, Arguments& arguments) {
   if (!arguments.chat) return tokenizer.encode(*arguments.prompt, ControlTokens::kAsText);
-  const auto start = tokenizer.control_token("<|im_start|>");
-  const auto end = tokenizer.control_token("<|im_end|>");
-  check(start && end, "--chat: this tokenizer has no ChatML tokens");
-
-  std::vector<TokenId> tokens;
-  const auto append = [&](std::string_view text) {
-    const auto encoded = tokenizer.encode(text, ControlTokens::kAsText);
-    tokens.insert(tokens.end(), encoded.begin(), encoded.end());
-  };
-  const auto message = [&](std::string_view role, std::string_view content) {
-    tokens.push_back(*start);
-    append(std::string(role) + "\n" + std::string(content));
-    tokens.push_back(*end);
-    append("\n");
-  };
-  message("system", arguments.system);
-  message("user", *arguments.prompt);
-  tokens.push_back(*start);
-  append("assistant\n");
-  arguments.generation.stop_tokens.push_back(*end);
-  return tokens;
+  std::vector<ChatMessage> messages;
+  if (arguments.system) messages.push_back({"system", *arguments.system});
+  messages.push_back({"user", *arguments.prompt});
+  ChatPrompt prompt = chatml_prompt(tokenizer, messages);
+  arguments.generation.stop_tokens.push_back(prompt.end_of_turn);
+  return std::move(prompt.tokens);
 }
 
 int run(int argc, char** argv) {

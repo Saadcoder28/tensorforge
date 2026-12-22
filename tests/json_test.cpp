@@ -28,6 +28,14 @@ TEST(JsonTest, DecodesEscapes) {
             "\xC4\xA0\n\"\\\xF0\x9F\x98\x80");
 }
 
+TEST(JsonTest, QuotesText) {
+  EXPECT_EQ(json::quote("a\"\\\n\xC3\xA9"), "\"a\\\"\\\\\\u000a\xC3\xA9\"");
+  EXPECT_EQ(json::quote("\xff"), "\"\xEF\xBF\xBD\"");
+  std::string every_byte;
+  for (int c = 0; c < 128; ++c) every_byte += static_cast<char>(c);
+  EXPECT_EQ(json::parse(json::quote(every_byte)).as_string(), every_byte);
+}
+
 TEST(JsonTest, RejectsMalformedInput) {
   for (const char* text :
        {"", "{", "[1,]", "{\"a\":1,}", "01", "1.", "tru", "\"\\x\"", "\"\\ud83d\"", "\"a", "1 2",
