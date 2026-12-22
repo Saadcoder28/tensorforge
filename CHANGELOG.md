@@ -30,6 +30,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - Host emulation that runs CUDA kernel source in the test suite, including under the sanitizers.
 - `tensorforge-profile`, which times matrix kernels on a model's shapes, and
   `tensorforge-simulate --profile-file`, which replays the scheduling comparison with the result.
+- `tools/gpu_session.sh`, which runs everything that needs a GPU in one go, and attention timings in
+  `tensorforge-profile`.
 - `tools/install_cuda_toolkit.sh` and a CI job that builds the CUDA backend without a GPU.
 - `tensorforge-serve`: an HTTP server with OpenAI-compatible completions and chats, streaming,
   cancellation when a client disconnects, load limits and Prometheus metrics.

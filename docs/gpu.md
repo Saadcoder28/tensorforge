@@ -4,14 +4,14 @@
 
 | Claim | Evidence |
 |---|---|
-| The kernels compile for `sm_86` (A10, A10G) | nvcc 12.9, in CI |
+| The kernels compile for `sm_86` (A10, A10G) and `sm_89` (RTX 6000 Ada, L40S, RTX 4090) | nvcc 12.9, in CI |
 | The kernel source computes the right results | Run on the CPU in an emulation, against the CPU backend and Transformers |
 | The compiled kernels compute the right results on a GPU | **None** |
 | Allocation, copies, streams, pinned memory and the cuBLAS call work | **None** |
 | Any speed, or any advantage of one kernel over another | **None** |
 
-The [first session on a GPU](#first-session-on-a-gpu) fills the last three rows. Until its first step has
-passed, do not rely on output from `--device cuda`.
+The [first session on a GPU](#first-session-on-a-gpu) fills the last three rows. Until its correctness
+steps have passed, do not rely on output from `--device cuda`.
 
 ## Matrix kernels
 
@@ -93,23 +93,48 @@ For a GPU generation other than Ampere, add `-DCMAKE_CUDA_ARCHITECTURES=89` or s
 
 ## First session on a GPU
 
-In this order, because each step decides whether the next is worth paying for:
+`tools/gpu_session.sh` does everything that needs the GPU in one run. On a fresh Ubuntu 24.04 machine
+with an NVIDIA driver and CUDA 12.9 or a later 12.x:
 
-1. **Correctness.** `ctest --preset cuda`. No test whose name contains `Cuda` may be skipped or fail.
-2. **Timings.** The tool needs only a model's `config.json`:
+```bash
+sudo apt-get update && sudo apt-get install -y git curl cmake ninja-build g++ libgtest-dev tmux
+git clone https://github.com/saadcoder28/tensorforge.git && cd tensorforge
+tmux new -s gpu tools/gpu_session.sh    # tmux keeps it running if the connection drops
+```
 
-   ```bash
-   build/cuda/tensorforge-profile --device cuda --model models/SmolLM2-135M-Instruct > a10g.csv
-   ```
+It asks the driver for the GPU's architecture and compiles for that. The steps run in this order,
+because each decides whether the next is worth paying for:
 
-3. **Kernel quality.** The best tiled variant should reach at least 60 percent of cuBLAS on large
+| Step | At most | Result |
+|---|---|---|
+| Build, download of the model | 21 min | |
+| Every kernel against the CPU backend | 10 min | `kernels.xml`. **The session ends here if a test fails or is skipped** |
+| SmolLM2-135M with all 18 pairs of kernels against the CPU backend | 10 min | `model.xml`. The same applies |
+| Matrix kernels, on the shapes of SmolLM2-135M and of Llama 3.2 1B | 20 min | `linear.csv`, `linear-large.csv` |
+| Attention kernels, for decoding batches and prompt chunks | 8 min | `attention.csv` |
+| Throughput against concurrency, time per operation | 11 min | `throughput.csv`, `operations.log` |
+| Hardware counters of every kernel, with Nsight Compute | 20 min | `counters-*.ncu-rep` and `.csv` |
+
+The limits stop a step that hangs, so they add up to more than a normal run takes. No step starts if it
+could pass `--minutes` (default 100). Everything is written to `results/<time>-<GPU>/` as it is
+measured, with a line per step in `steps.tsv` and clocks, power and temperature per second in
+`gpu.csv`. `--out` with the directory of an interrupted run continues it.
+
+The script never stops or deletes the machine. Set that up separately, before starting it.
+
+`tools/gpu_session.sh --rehearse` runs the same steps without a GPU on a tiny model. CI does this, so
+that a mistake in the script does not cost GPU time. It leaves out the download and the counters.
+
+### Afterwards, on any machine
+
+1. **Kernel quality.** The best tiled variant should reach at least 60 percent of cuBLAS on large
    batches. If it does not, fix that first: a weak kernel would make the choice between kernels look
    more valuable than it is.
-4. **Headroom.** Replay the scheduling comparison with the measured table. Set the arrival rates and
+2. **Headroom.** Replay the scheduling comparison with the measured table. Set the arrival rates and
    latency targets to the speed of the device, so that the highest rates overload it:
 
    ```bash
-   build/cuda/tensorforge-simulate --profile-file a10g.csv --rates ... --itl-target ...
+   build/release/tensorforge-simulate --profile-file linear.csv --rates ... --itl-target ...
    ```
 
    The table covers matrix products only. Attention and everything else take the same time whichever
