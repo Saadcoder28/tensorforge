@@ -1,0 +1,97 @@
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <barrier>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <thread>
+#include <vector>
+
+// Runs CUDA kernel source on the host: one std::thread per CUDA thread, one block at a time. It
+// checks indexing and arithmetic without a GPU, and because __syncthreads() is a real barrier, a
+// missing one is a data race that ThreadSanitizer reports. It says nothing about speed, and it is
+// no substitute for running on a GPU, whose memory model and compiler differ.
+//
+// It supports the subset of CUDA that the kernels use. Kernels that call __syncthreads() must not
+// return early on some threads only.
+#define __global__ inline
+#define __device__ inline
+// Blocks run one after another, so a static variable is shared by exactly the threads of a block.
+#define __shared__ static
+
+namespace tensorforge::cuda {
+
+struct alignas(16) float4 {
+  float x, y, z, w;
+};
+
+struct Index {
+  unsigned x = 0;
+  unsigned y = 0;
+};
+inline thread_local Index threadIdx;
+inline thread_local Index blockIdx;
+
+namespace emulation {
+
+inline constexpr int kLanes = 32;
+
+struct Warp {
+  std::barrier<> barrier{kLanes};
+  float values[kLanes] = {};
+};
+inline thread_local std::barrier<>* block_barrier = nullptr;
+inline thread_local Warp* warp = nullptr;
+inline std::atomic<int> misaligned_loads = 0;
+
+// Calls `kernel` once per thread of each block. `threads` must be a multiple of the warp size.
+template <typename Kernel>
+void launch(Index grid, int threads, const Kernel& kernel) {
+  std::barrier<> barrier(threads);
+  std::vector<std::unique_ptr<Warp>> warps;
+  for (int i = 0; i < threads; i += kLanes) warps.push_back(std::make_unique<Warp>());
+  std::vector<std::thread> workers;
+  for (int i = 0; i < threads; ++i) {
+    workers.emplace_back([&, i] {
+      threadIdx = {static_cast<unsigned>(i), 0};
+      block_barrier = &barrier;
+      warp = warps[static_cast<std::size_t>(i / kLanes)].get();
+      for (unsigned y = 0; y < grid.y; ++y) {
+        for (unsigned x = 0; x < grid.x; ++x) {
+          blockIdx = {x, y};
+          kernel();
+          barrier.arrive_and_wait();
+        }
+      }
+    });
+  }
+  for (std::thread& worker : workers) worker.join();
+}
+
+}  // namespace emulation
+
+inline void __syncthreads() { emulation::block_barrier->arrive_and_wait(); }
+
+inline float __shfl_xor_sync(unsigned /*mask*/, float value, int distance) {
+  emulation::Warp& warp = *emulation::warp;
+  const int lane = static_cast<int>(threadIdx.x) % emulation::kLanes;
+  warp.values[lane] = value;
+  warp.barrier.arrive_and_wait();
+  const float result = warp.values[lane ^ distance];
+  warp.barrier.arrive_and_wait();
+  return result;
+}
+
+// A GPU faults on a misaligned 128-bit load. Here it is counted, so that a test can fail cleanly.
+inline float4 load4(const float* address) {
+  if (reinterpret_cast<std::uintptr_t>(address) % alignof(float4) != 0) {
+    ++emulation::misaligned_loads;
+  }
+  float4 values;
+  std::memcpy(&values, address, sizeof(values));
+  return values;
+}
+
+}  // namespace tensorforge::cuda

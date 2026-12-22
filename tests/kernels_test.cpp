@@ -5,22 +5,17 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
-#include <random>
 #include <tuple>
 #include <vector>
 
+#include "linear_check.h"
 #include "tensorforge/error.h"
 
 namespace tensorforge::cpu {
 namespace {
 
-std::vector<float> random_values(std::int64_t count, unsigned seed) {
-  std::mt19937 engine(seed);
-  std::normal_distribution<float> normal;
-  std::vector<float> values(static_cast<std::size_t>(count));
-  for (float& value : values) value = normal(engine);
-  return values;
-}
+using testing_support::expect_linear;
+using testing_support::random_values;
 
 TEST(MatmulTest, MatchesHandComputedProduct) {
   const std::vector<float> a = {1, 2, 3, 4, 5, 6};     // 2 x 3
@@ -52,19 +47,7 @@ TEST_P(LinearTest, TiledMatchesReference) {
   linear_reference(x.data(), w.data(), reference.data(), rows, in_dim, out_dim);
   linear_tiled(x.data(), w.data(), tiled.data(), rows, in_dim, out_dim, pool);
   EXPECT_EQ(reference, expected);
-  // Standard bound for a dot product: n * machine epsilon * sum of |x_i * w_i|.
-  for (int t = 0; t < rows; ++t) {
-    for (int j = 0; j < out_dim; ++j) {
-      double magnitude = 0.0;
-      for (int i = 0; i < in_dim; ++i) {
-        magnitude += std::abs(static_cast<double>(x[static_cast<std::size_t>(t * in_dim + i)]) *
-                              static_cast<double>(w[static_cast<std::size_t>(j * in_dim + i)]));
-      }
-      const double bound = (in_dim + 1) * magnitude * std::numeric_limits<float>::epsilon();
-      const auto index = static_cast<std::size_t>(t * out_dim + j);
-      ASSERT_NEAR(tiled[index], expected[index], bound) << "row " << t << " column " << j;
-    }
-  }
+  expect_linear(x.data(), w.data(), tiled.data(), rows, in_dim, out_dim);
 }
 
 INSTANTIATE_TEST_SUITE_P(Sizes, LinearTest,

@@ -12,6 +12,7 @@ endif()
 
 add_executable(tensorforge_tests
   backend_test.cpp
+  cuda_kernels_test.cpp
   engine_test.cpp
   generator_test.cpp
   json_test.cpp
@@ -29,6 +30,8 @@ add_executable(tensorforge_tests
   tokenizer_test.cpp
 )
 target_link_libraries(tensorforge_tests PRIVATE tensorforge GTest::gtest_main)
+# The CUDA kernels are internal, and one test runs their source on the host.
+target_include_directories(tensorforge_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(tensorforge_tests PRIVATE
   TENSORFORGE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 tensorforge_set_flags(tensorforge_tests)
