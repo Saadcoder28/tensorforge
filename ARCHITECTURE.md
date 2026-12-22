@@ -79,6 +79,13 @@ engine, and each connection has its own.
 
 See [ADR 0004](docs/adr/0004-http-server.md).
 
+## Python module
+
+`python/bindings.cpp` puts one `Engine` behind a mutex. A Python thread that waits for its request runs
+iterations itself, and each iteration advances the requests of all threads. Python's global lock is
+released while an iteration runs, and never waited for while the mutex is held, so the two cannot
+deadlock. Signals are checked between iterations.
+
 ## KV cache memory
 
 `KvBlockPool` allocates all cache memory once and cuts it into blocks of a fixed number of positions,

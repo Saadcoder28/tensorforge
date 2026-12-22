@@ -42,3 +42,4 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - Tiled CUDA attention for prompts, which shares keys and values between 32 query rows.
 - `tensorforge-load`, which measures latency and goodput of a server under open-loop traffic.
 - Stop strings in the server. A stream never shows part of one.
+- Python bindings: batched generation, streaming and chats.
