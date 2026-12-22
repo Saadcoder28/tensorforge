@@ -22,6 +22,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - Forward passes over batches that mix prefill and decoding.
 - `Engine`: continuous batching with admission control, backpressure, cancellation and streaming.
 - `tensorforge-bench`, which measures throughput against concurrency.
+- CUDA backend with five matrix kernels and cuBLAS as run-time variants. Not yet run on a GPU.
+- Host emulation that runs CUDA kernel source in the test suite, including under the sanitizers.
+- `tensorforge-profile`, which times matrix kernels on a model's shapes, and
+  `tensorforge-simulate --profile-file`, which replays the scheduling comparison with the result.
+- `tools/install_cuda_toolkit.sh` and a CI job that builds the CUDA backend without a GPU.
 
 ### Changed
 
