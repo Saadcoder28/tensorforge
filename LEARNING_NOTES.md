@@ -251,6 +251,13 @@ every 4 rows, which should make it slow for large batches.
 So the fastest kernel should depend on the batch size, and the tiled kernels' time should rise in
 steps. That is the premise of the research question.
 
+**Attention without a score matrix.** Softmax seems to need every score before it can start. It does not.
+Keep three things while walking over the positions: the largest score so far `m`, the sum of weights
+`l = sum(exp(s - m))`, and the same sum over the values. When a new score beats `m`, multiply both sums
+by `exp(m_old - m_new)` and go on. Dividing at the end gives the exact softmax average. Two partial
+results combine by the same rule, so eight warps can each take every eighth position. This is the idea
+that lets FlashAttention keep the scores out of global memory.
+
 **Testing without the hardware.** Kernel source is almost ordinary C++. The tests define the CUDA
 keywords for the host, start one CPU thread per CUDA thread and use a real barrier. ThreadSanitizer then
 reports a missing `__syncthreads()` as a data race. This proves the logic, and says nothing about speed.
@@ -272,7 +279,8 @@ reports a missing `__syncthreads()` as a data race. This proves the logic, and s
 13. Why does an 8 x 8 register tile need fewer shared-memory reads than 64 separate dot products?
 14. Remove the second `__syncthreads()` in `linear_tiled`. What goes wrong, and why only sometimes?
 15. One request is decoding. Which matrix kernel should run, and what changes at 64 requests?
-16. Why does timing only the matrix products overstate the gain from choosing kernels?
+16. Eight warps each hold a partial softmax. What must each one share so that the block can combine them?
+17. Why does timing only the matrix products overstate the gain from choosing kernels?
 
 ## Build it yourself
 

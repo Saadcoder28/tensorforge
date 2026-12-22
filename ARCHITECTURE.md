@@ -13,8 +13,8 @@ Tokenizer ── generate() ── Sampler          text ⇄ tokens, the decode 
 ```
 
 Each layer uses only the ones below it. `LlamaModel` contains no arithmetic and `cpu/kernels`
-contains no tensors, so a CUDA backend replaces the bottom row and nothing else. `CudaBackend` has
-begun to do so: it implements `linear`, and its other operations throw. See [docs/gpu.md](docs/gpu.md).
+contains no tensors, so a CUDA backend replaces the bottom row and nothing else. `CudaBackend`
+does that. It has not run on a GPU yet. See [docs/gpu.md](docs/gpu.md).
 
 The scheduler in `sched/` does not depend on this stack. `plan_iteration` maps queue state and a
 latency model to the next batch and kernel. The simulator and `Engine` both call it. See
@@ -90,7 +90,7 @@ implemented, because ignoring one would produce plausible but wrong text.
 - No server, no prefix sharing between sequences, and no preemption: admission reserves cache for the
   longest possible output.
 - Llama-architecture checkpoints in a single safetensors file. No RoPE scaling, no biases.
-- F32 arithmetic only. Models run on the CPU only. BF16 and F16 weights are widened when loaded.
+- F32 arithmetic only. The CUDA backend is untested on hardware. BF16 and F16 weights are widened when loaded.
 - Little-endian machines with POSIX memory mapping: Linux and macOS.
 
 Decisions with lasting consequences are recorded in [docs/adr](docs/adr).
