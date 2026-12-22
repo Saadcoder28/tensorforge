@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <limits>
@@ -198,6 +200,56 @@ inline void check_tiny_llama(Backend& backend) {
   const Tensor mixed = to_host(backend, model.forward(batch));
   expect_close(mixed.slice(0, 1), expected.slice(18, 1), kTolerance);
   expect_close(mixed.slice(1, 1), expected.slice(8, 1), kTolerance);
+}
+
+// A real checkpoint: a prompt and then one row at a time, against the CPU backend, with every pair
+// of kernels. Returns the largest difference between two logits.
+inline float largest_pretrained_difference(Backend& backend, const std::filesystem::path& directory,
+                                           std::int64_t prompt_rows, std::int64_t decode_rows) {
+  // Mostly unlikely text, which exercises the arithmetic as well as any other.
+  std::vector<std::int32_t> tokens;
+  for (std::int64_t i = 0; i < prompt_rows + decode_rows; ++i) {
+    tokens.push_back(static_cast<std::int32_t>(17 + i * 7919 % 40000));
+  }
+  const std::span<const std::int32_t> all(tokens);
+  const auto run = [&](const LlamaModel& model, Backend& device) {
+    KvBlockPool pool(device, model.config(), (prompt_rows + decode_rows) / 32 + 1, 32);
+    SequenceCache cache(pool);
+    std::vector<Tensor> logits;
+    const auto prompt = all.first(static_cast<std::size_t>(prompt_rows));
+    logits.push_back(to_host(device, model.forward(prompt, cache, Logits::kEveryPosition)));
+    for (std::int64_t i = 0; i < decode_rows; ++i) {
+      const auto next = all.subspan(static_cast<std::size_t>(prompt_rows + i), 1);
+      logits.push_back(to_host(device, model.forward(next, cache, Logits::kEveryPosition)));
+    }
+    return logits;
+  };
+
+  cpu::CpuBackend cpu;
+  const std::vector<Tensor> expected = run(LlamaModel::load(directory, cpu), cpu);
+  const LlamaModel model = LlamaModel::load(directory, backend);
+  float largest = 0;
+  for (std::string_view linear : backend.variants(Op::kLinear)) {
+    for (std::string_view attention : backend.variants(Op::kAttention)) {
+      backend.select_variant(Op::kLinear, linear);
+      backend.select_variant(Op::kAttention, attention);
+      const std::vector<Tensor> actual = run(model, backend);
+      float difference = 0;
+      for (std::size_t step = 0; step < expected.size(); ++step) {
+        const auto a = actual[step].host<float>();
+        const auto e = expected[step].host<float>();
+        for (std::size_t i = 0; i < e.size(); ++i) {
+          // Written so that NaN counts as a difference.
+          if (!(std::abs(a[i] - e[i]) <= difference)) difference = std::abs(a[i] - e[i]);
+          if (std::isnan(difference)) return difference;
+        }
+      }
+      std::printf("%-10s %-10s largest logit difference %g\n", std::string(linear).c_str(),
+                  std::string(attention).c_str(), static_cast<double>(difference));
+      largest = std::max(largest, difference);
+    }
+  }
+  return largest;
 }
 
 }  // namespace tensorforge::testing_support
