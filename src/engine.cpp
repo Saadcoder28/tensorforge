@@ -154,6 +154,7 @@ bool Engine::accept_token(Running& running, std::int32_t token) {
     result.time_to_first_token = now - running.submitted;
   } else {
     ++result.decode_steps;
+    ++result.decoded_tokens;
   }
   result.decode_time = now - running.first_token;
 

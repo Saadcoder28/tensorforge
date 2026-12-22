@@ -53,6 +53,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Never run on a GPU, so execution, correctness and speed there are unverified.** See [docs/gpu.md](docs/gpu.md) |
 | Kernel profiler | Tested on the CPU | Times every matrix and attention kernel on a model's shapes and feeds the simulator |
 | INT8 and INT4 weights | Tested on the CPU | Groups of 32 weights share a scale. INT4 costs a small model much accuracy, see [Performance](#performance). No CUDA kernels yet |
+| Speculative decoding | Tested on the CPU | In `tensorforge-generate`, for one request at a time. Not in the server yet |
 | GPU session script | Rehearsed without a GPU | Build, correctness, timings and hardware counters in one run |
 | Triton kernels | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
@@ -150,6 +151,9 @@ OpenAI's client libraries work too, with `http://127.0.0.1:8080/v1` as the base 
 | `--threads N` | 0 | CPU thread count. 0 uses every hardware thread. |
 | `--ignore-eos` | off | Continue after an end-of-sequence token |
 | `--weights` | `compact` | `compact` keeps BF16 matrices. `f32` widens them, `int8` and `int4` quantize them while loading. |
+| `--speculate` | `off` | `lookup` guesses the next tokens from repetitions in the text and checks several at once. The output stays the same. |
+| `--draft-model DIR` | | Lets a smaller model with the same vocabulary guess instead |
+| `--max-draft N` | 8 | Most guesses per step |
 | `--profile` | off | Print the time spent in each operation |
 | `--help` | | Print usage |
 
@@ -460,6 +464,21 @@ reproduce, get `wiki.test.raw` from
 build/release/tensorforge-perplexity --model models/SmolLM2-135M-Instruct --file wiki.test.raw \
   --max-tokens 20480
 ```
+
+Speculative decoding with `--speculate lookup` helps when the answer repeats parts of the prompt, and
+costs nothing measurable when it does not:
+
+| Model | Prompt | Decode, off | Decode, lookup |
+|---|---|---:|---:|
+| SmolLM2-360M | Rename a variable in a function | 25.6 tokens/s | 74.1 tokens/s |
+| SmolLM2-360M | Write a short story | 25.5 tokens/s | 25.5 tokens/s |
+| SmolLM2-135M | Rename a variable in a function | 46.2 tokens/s | 135.6 tokens/s |
+| SmolLM2-135M | Write a short story | 46.0 tokens/s | 48.3 tokens/s |
+
+Median of five runs with 4 threads and BF16 weights on 2026-12-22. The renaming task is close to the
+best case, because the answer is almost a copy. The outputs were identical. Letting the 135M model
+guess for the 360M model gave no gain: its guesses were right 40 to 100 percent of the time, but it
+takes half as long per token as the model it helps.
 
 Decoding reads every weight for every token: 540 MB in F32, 270 MB in BF16. That makes the speed of
 memory its main limit. Prefill reuses each weight across the whole prompt, which is why it is faster per

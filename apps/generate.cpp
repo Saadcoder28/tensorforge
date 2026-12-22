@@ -1,17 +1,20 @@
 // Command-line text generation: tensorforge-generate --model DIR --prompt TEXT
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "tensorforge/chat.h"
+#include "tensorforge/drafter.h"
 #include "tensorforge/generator.h"
 #include "tensorforge/llama.h"
 #include "tensorforge/make_backend.h"
@@ -30,6 +33,10 @@ constexpr const char* kUsage = R"(Usage: tensorforge-generate --model DIR --prom
   --top-k K             Default 0 (off)
   --top-p P             Default 1 (off)
   --seed S              Default 0
+  --speculate MODE      off (default), or lookup: guess tokens from repetitions in the text and
+                        check several at once. The output stays the same
+  --draft-model DIR     Let a smaller model with the same vocabulary guess instead
+  --max-draft N         Most guesses per step. Default 8
   --prefill-chunk N     Prompt tokens per forward pass. Default 0 (all at once)
   --device NAME         cpu (default) or cuda
   --threads N           For the cpu device. Default 0 (one per hardware thread)
@@ -48,6 +55,8 @@ struct Arguments {
   bool help = false;
   std::string device = "cpu";
   WeightFormat weights = WeightFormat::kCompact;
+  bool lookup = false;
+  std::string draft_model;
   int threads = 0;
   GenerationOptions generation;
 };
@@ -98,6 +107,14 @@ Arguments parse_arguments(int argc, char** argv) {
       sampling.top_p = parse_float(option, value());
     } else if (option == "--seed") {
       sampling.seed = parse_integer<std::uint64_t>(option, value());
+    } else if (option == "--speculate") {
+      const std::string mode(value());
+      check(mode == "off" || mode == "lookup", "--speculate must be off or lookup");
+      arguments.lookup = mode == "lookup";
+    } else if (option == "--draft-model") {
+      arguments.draft_model = value();
+    } else if (option == "--max-draft") {
+      arguments.generation.max_draft = parse_integer<std::int64_t>(option, value());
     } else if (option == "--prefill-chunk") {
       arguments.generation.prefill_chunk = parse_integer<std::int64_t>(option, value());
     } else if (option == "--device") {
@@ -152,12 +169,25 @@ int run(int argc, char** argv) {
       seconds[event.op] += std::chrono::duration<double>(event.duration).count();
     });
   }
+  std::optional<LlamaModel> draft_model;
+  std::unique_ptr<Drafter> drafter;
+  if (!arguments.draft_model.empty()) {
+    draft_model.emplace(LlamaModel::load(arguments.draft_model, backend, arguments.weights));
+    check(draft_model->config().vocab_size == model.config().vocab_size,
+          "--draft-model: the models have different vocabularies");
+    drafter = std::make_unique<ModelDrafter>(
+        *draft_model, std::ssize(prompt) + arguments.generation.max_new_tokens);
+  } else if (arguments.lookup) {
+    drafter = std::make_unique<LookupDrafter>();
+  }
   StreamDecoder decoder(tokenizer);
-  const GenerationResult result =
-      generate(model, prompt, arguments.generation, [&](std::int32_t token) {
+  const GenerationResult result = generate(
+      model, prompt, arguments.generation,
+      [&](std::int32_t token) {
         std::cout << decoder.push(token) << std::flush;
         return true;
-      });
+      },
+      drafter.get());
   std::cout << decoder.finish() << std::endl;
 
   // Statistics go to stderr, so that stdout holds only the generated text.
@@ -165,9 +195,16 @@ int run(int argc, char** argv) {
                prompt.size(), result.tokens.size(), finish_reason_name(result.finish_reason),
                arguments.device.c_str());
   std::fprintf(stderr, "time to first token %.1f ms", 1e3 * result.time_to_first_token.count());
-  if (result.decode_steps > 0) {
+  if (result.decoded_tokens > 0) {
     std::fprintf(stderr, ", decode %.1f tokens/s",
-                 static_cast<double>(result.decode_steps) / result.decode_time.count());
+                 static_cast<double>(result.decoded_tokens) / result.decode_time.count());
+  }
+  if (drafter != nullptr) {
+    std::fprintf(stderr, ", %lld of %lld guesses right, %.2f tokens per step",
+                 static_cast<long long>(result.accepted_tokens),
+                 static_cast<long long>(result.drafted_tokens),
+                 static_cast<double>(result.decoded_tokens) /
+                     static_cast<double>(std::max<std::int64_t>(1, result.decode_steps)));
   }
   std::fprintf(stderr, "\n");
   for (const auto& [op, total] : seconds) {

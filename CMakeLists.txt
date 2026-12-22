@@ -36,6 +36,7 @@ add_library(tensorforge
   src/cpu/linear.cpp
   src/cpu/quantized_linear.cpp
   src/cpu/transformer_ops.cpp
+  src/drafter.cpp
   src/engine.cpp
   src/evaluate.cpp
   src/generator.cpp
