@@ -11,9 +11,9 @@
 #include <string_view>
 #include <vector>
 
-#include "tensorforge/cpu/cpu_backend.h"
 #include "tensorforge/generator.h"
 #include "tensorforge/llama.h"
+#include "tensorforge/make_backend.h"
 #include "tensorforge/tokenizer.h"
 
 namespace {
@@ -30,7 +30,8 @@ constexpr const char* kUsage = R"(Usage: tensorforge-generate --model DIR --prom
   --top-p P             Default 1 (off)
   --seed S              Default 0
   --prefill-chunk N     Prompt tokens per forward pass. Default 0 (all at once)
-  --threads N           Default 0 (one per hardware thread)
+  --device NAME         cpu (default) or cuda
+  --threads N           For the cpu device. Default 0 (one per hardware thread)
   --ignore-eos          Keep going after an end-of-sequence token
   --profile             Print the time spent in each operation
 )";
@@ -42,6 +43,7 @@ struct Arguments {
   bool chat = false;
   bool profile = false;
   bool help = false;
+  std::string device = "cpu";
   int threads = 0;
   GenerationOptions generation;
 };
@@ -94,6 +96,8 @@ Arguments parse_arguments(int argc, char** argv) {
       sampling.seed = parse_integer<std::uint64_t>(option, value());
     } else if (option == "--prefill-chunk") {
       arguments.generation.prefill_chunk = parse_integer<std::int64_t>(option, value());
+    } else if (option == "--device") {
+      arguments.device = value();
     } else if (option == "--threads") {
       arguments.threads = parse_integer<int>(option, value());
     } else if (option == "--ignore-eos") {
@@ -144,7 +148,8 @@ int run(int argc, char** argv) {
     std::cout << kUsage;
     return 0;
   }
-  cpu::CpuBackend backend(arguments.threads);
+  const auto owned_backend = make_backend(arguments.device, arguments.threads);
+  Backend& backend = *owned_backend;
   const std::filesystem::path directory = arguments.model;
   const Tokenizer tokenizer(directory / "tokenizer.json");
   const LlamaModel model = LlamaModel::load(directory, backend);
@@ -165,9 +170,9 @@ int run(int argc, char** argv) {
   std::cout << decoder.finish() << std::endl;
 
   // Statistics go to stderr, so that stdout holds only the generated text.
-  std::fprintf(stderr, "\nprompt %zu tokens, generated %zu tokens, finish %s, %d threads\n",
+  std::fprintf(stderr, "\nprompt %zu tokens, generated %zu tokens, finish %s, device %s\n",
                prompt.size(), result.tokens.size(), finish_reason_name(result.finish_reason),
-               backend.threads());
+               arguments.device.c_str());
   std::fprintf(stderr, "time to first token %.1f ms", 1e3 * result.time_to_first_token.count());
   if (result.decode_steps > 0) {
     std::fprintf(stderr, ", decode %.1f tokens/s",

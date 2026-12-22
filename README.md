@@ -14,8 +14,8 @@ together, from measured latency. Today it runs on the CPU. That path matches Hug
 Transformers and will be the reference that the CUDA kernels are tested against.
 
 > **Status: early development.** The CPU path works and is tested, including continuous batching.
-> Latency-aware scheduling policies run in simulation. CUDA matrix kernels exist but have not run on a
-> GPU yet, and there is no server. See [Project status](#project-status).
+> Latency-aware scheduling policies run in simulation. A CUDA backend exists but has not run on a GPU
+> yet, and there is no server. See [Project status](#project-status).
 
 **Contents:**
 [Status](#project-status) ·
@@ -42,9 +42,9 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
 | Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
 | Iteration planner and workload simulator | Tested | Drives the engine with a fixed token budget by default. Policies compared on invented latency profiles only. |
-| CUDA matrix kernels | Experimental | Five kernels and cuBLAS behind one interface. Compiled, and checked by running their source on the CPU. **Not yet run on a GPU.** See [docs/gpu.md](docs/gpu.md) |
+| CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Not yet run on a GPU.** See [docs/gpu.md](docs/gpu.md) |
 | Kernel profiler | Tested on the CPU | Times every kernel on a model's matrix shapes and feeds the simulator |
-| Other CUDA and Triton kernels | Planned | Includes tiled, FlashAttention-style attention |
+| Tiled prefill attention, Triton kernels | Planned | |
 | Prefix cache, server, Python bindings | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
 
@@ -95,9 +95,9 @@ Output on a 4-thread cloud VM:
 Gravity is a fundamental force of nature that attracts objects with mass towards each other. It is a
 result of the interaction between mass, energy, and space itself. [...]
 
-prompt 34 tokens, generated 64 tokens, finish max_new_tokens, 4 threads
+prompt 34 tokens, generated 64 tokens, finish max_new_tokens, device cpu
 time to first token 79.9 ms, decode 46.5 tokens/s
-  embed           0.1 ms
+  gather_rows     0.1 ms
   linear       1247.6 ms
   rms_norm        2.8 ms
   rope            1.2 ms
@@ -124,7 +124,8 @@ Generated text goes to stdout and statistics go to stderr, so the output can be 
 | `--top-p P` | 1 | Sample from the smallest set with probability P. 1 turns it off. |
 | `--seed S` | 0 | Random seed for sampling |
 | `--prefill-chunk N` | 0 | Prompt tokens per forward pass. 0 runs the whole prompt at once. |
-| `--threads N` | 0 | Thread count. 0 uses every hardware thread. |
+| `--device NAME` | cpu | `cpu`, or `cuda` in a build with the CUDA backend |
+| `--threads N` | 0 | CPU thread count. 0 uses every hardware thread. |
 | `--ignore-eos` | off | Continue after an end-of-sequence token |
 | `--profile` | off | Print the time spent in each operation |
 | `--help` | | Print usage |
@@ -209,7 +210,7 @@ flowchart TD
   MODEL --> KV["KvBlockPool, SequenceCache"]
   MODEL --> BE["Backend: shape checks, kernel selection, timing"]
   BE --> CPU["CpuBackend, ThreadPool, CPU kernels"]
-  BE -.-> CUDA["CudaBackend: matrix kernels only"]
+  BE -.-> CUDA["CudaBackend, CUDA kernels"]
 ```
 
 The main design choices are:
@@ -251,7 +252,7 @@ Expected values come from PyTorch and Transformers, not from TensorForge's own o
 | Level | Check |
 |---|---|
 | Kernel | RMSNorm, RoPE, attention, gated SiLU and softmax against PyTorch or Transformers. The tiled linear kernel against a double-precision loop. |
-| CUDA kernel source | Executed on the CPU against a double-precision product, also under the thread sanitizer |
+| CUDA kernel source | Executed on the CPU, each against its CPU counterpart, and as a whole model against Transformers. Also under the thread sanitizer. |
 | Model | Logits and greedy tokens of a tiny random Llama model against Transformers, including cached prefill in several chunk sizes |
 | Tokenizer | Token ids against Hugging Face tokenizers, and round trips of arbitrary bytes |
 | Robustness | Corrupt files, bad shapes, a failed forward pass and concurrent callers |
@@ -341,9 +342,8 @@ build/release/tensorforge-simulate --profile stepped
 1. **CPU reference path.** Done.
 2. **Scheduler and simulator.** Done: policies as pure functions, replayed against synthetic
    workloads.
-3. **CUDA backend.** In progress. Matrix multiplication is written and awaits its first GPU run.
-   Normalization, RoPE and tiled attention, each checked
-   against the CPU path and compared with PyTorch and cuBLAS.
+3. **CUDA backend.** In progress. All operations are written and await their first GPU run. Next
+   are tuning against cuBLAS and PyTorch, and tiled attention for long prompts.
 4. **Serving.** Continuous batching and the paged KV cache are done on the CPU. Next are prefix reuse,
    the GPU memory pool and an OpenAI-compatible streaming server.
 5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.

@@ -2,14 +2,14 @@
 
 #include <cstdint>
 
+#include "cuda/kernel_common.h"
+
 // Kernels for out[rows, out_dim] = x[rows, in_dim] * transpose(w[out_dim, in_dim]). Include
 // cuda/device.h first, or tests/cuda_emulation.h to run them on the host.
 //
 // Both operands are contiguous along in_dim, the dimension that is summed over. kVector selects
 // 128-bit loads, which need in_dim to be a multiple of 4 and both matrices aligned to 16 bytes.
 namespace tensorforge::cuda {
-
-inline constexpr int kWarpSize = 32;
 
 // One thread per output element, reading both operands from global memory. Every element of x is
 // read out_dim times and every weight `rows` times. This is the baseline the others must beat.
@@ -67,10 +67,7 @@ __global__ void linear_dot(const float* x, const float* w, float* out, int rows,
   }
 
   for (int row = 0; row < count; ++row) {
-    float sum = sums[row];
-    for (int distance = kWarpSize / 2; distance > 0; distance /= 2) {
-      sum += __shfl_xor_sync(0xffffffffu, sum, distance);
-    }
+    const float sum = warp_sum(sums[row]);
     if (lane == 0) out[static_cast<std::int64_t>(first_row + row) * out_dim + column] = sum;
   }
 }

@@ -58,7 +58,8 @@ tensorforge_set_flags(tensorforge)
 set_source_files_properties(src/cpu/linear.cpp PROPERTIES COMPILE_OPTIONS -Wno-psabi)
 
 if(TENSORFORGE_CUDA)
-  target_sources(tensorforge PRIVATE src/cuda/cuda_backend.cpp src/cuda/linear.cu)
+  target_sources(tensorforge PRIVATE src/cuda/attention_layout.cpp src/cuda/cuda_backend.cpp
+                                     src/cuda/kernels.cu)
   target_include_directories(tensorforge PRIVATE src)
   target_compile_definitions(tensorforge PRIVATE TENSORFORGE_HAS_CUDA)
   target_link_libraries(tensorforge PRIVATE CUDA::cudart_static CUDA::cublas)

@@ -12,7 +12,7 @@ int device_count();
 // Runs on the first visible GPU, which CUDA_VISIBLE_DEVICES can choose. Operations are queued on
 // one stream and return before the GPU has finished them.
 //
-// Only linear() has kernels so far. The other operations throw. The variants of linear() are:
+// attention() supports head dimensions up to 256. The variants of linear() are:
 //   tiled_64, tiled_32, tiled_128  shared-memory tiles of that many rows
 //   dot                            one warp per weight row, for few input rows
 //   naive                          one thread per output element, as a baseline
@@ -44,6 +44,11 @@ class CudaBackend final : public Backend {
                      const Tensor& out) override;
   void run_gated_silu(const Tensor& gate, const Tensor& up, const Tensor& out) override;
   void run_add(const Tensor& target, const Tensor& value) override;
+
+  // Copies indices to a temporary device tensor without waiting for the GPU.
+  Tensor upload_indices(std::span<const std::int32_t> values);
+  void copy_rows(bool scatter, const Tensor& source, std::span<const std::int32_t> rows,
+                 const Tensor& out);
 
   std::shared_ptr<Stream> stream_;  // Shared with the tensors, which are freed on it.
 };

@@ -23,24 +23,43 @@ Compiler output confirms these parts of the design for `sm_86`: tiled kernels do
 multiply-adds per four 128-bit shared-memory loads, use 10 to 16 KB of shared memory, and fit in 127
 registers or fewer.
 
+## Other kernels
+
+| Operation | Kernel |
+|---|---|
+| `attention` | One block per query row and head. Eight warps share out the visible positions, each keeps a running softmax, and the block combines the eight results. No score matrix is stored, which is the idea of FlashAttention. Reads the paged cache through a block list. |
+| `rms_norm` | One warp per row, reduced with shuffles |
+| `apply_rope`, `gated_silu`, `add`, `gather_rows`, `scatter_rows` | One thread per element or pair |
+
+The attention kernel suits decoding. For a long prompt, every query row reads the same keys again from
+global memory. A second variant that shares tiles of keys between query rows is planned.
+
+Row indices, positions and block lists change on every call. They are copied to pinned memory and sent
+from there, so a call does not wait for the GPU.
+
 ## How the kernels are tested without a GPU
 
-`src/cuda/linear_kernels.h` contains only kernel code. `src/cuda/linear.cu` launches it, and
+The `*_kernels.h` files in `src/cuda` contain only kernel code, and `operations.h` chooses the kernel,
+grid and block size. Neither knows how a kernel is started. `kernels.cu` starts them on a GPU, and
 `tests/cuda_emulation.h` can run the same source on the host with one CPU thread per CUDA thread and a
 real barrier for `__syncthreads()`.
 
 | Finds | Does not find |
 |---|---|
-| Wrong indices and missing edge handling, against a double-precision product | Anything about speed |
+| Wrong indices and missing edge handling, against the CPU kernels | Anything about speed |
 | A missing `__syncthreads()`, as a data race under the `tsan` preset | Differences between the host's and the GPU's memory model or compiler |
-| Out-of-bounds access, under the `asan` preset | Errors in the launch code, the allocator or the cuBLAS call |
+| Out-of-bounds access, under the `asan` preset | Errors in `CudaBackend`: allocation, copies, pinned memory, the cuBLAS call |
 | Misaligned 128-bit loads | |
+| Wrong grids and block sizes | |
 
-As a check of the method, six faults were planted one at a time: two removed barriers, a wrong stride,
-a wrong tile index, a missing edge check and an incomplete reduction. Each made the suite fail.
+A model with random weights also runs through the emulated kernels, and its logits match Transformers
+within the tolerance used for the CPU backend.
 
-`tests/cuda_backend_test.cpp` covers the right-hand column. It runs in the `cuda` preset and skips
-itself if there is no GPU.
+As a check of the method, 14 faults were planted one at a time, among them three removed barriers, wrong
+tile, head and block indices, and errors in the running softmax. Each made the suite fail.
+
+`tests/cuda_backend_test.cpp` covers the right-hand column. It runs the same checks on the real
+backend in the `cuda` preset, and skips itself if there is no GPU.
 
 ## Building
 
@@ -82,6 +101,6 @@ In this order, because each step decides whether the next is worth paying for:
 
 ## Limits
 
-- Only `linear` is implemented. The other operations throw, so the backend cannot run a model yet.
+- Head dimensions up to 256.
 - F32 only, one GPU, one stream.
 - Tile sizes and `dot`'s four rows per block are first guesses, to be tuned on hardware.
