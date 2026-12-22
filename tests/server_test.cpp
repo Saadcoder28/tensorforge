@@ -287,7 +287,9 @@ TEST_F(ServerTest, StreamsTokensAsTheyAreMade) {
   // The first text arrives while the request, which takes over two seconds, still runs.
   client.read_until("\"text\"");
   EXPECT_EQ(metric(*server, "requests_completed_total"), 0);
-  EXPECT_LT(metric(*server, "cache_blocks_free"), metric(*server, "cache_blocks"));
+  // This gauge changes only when the iteration ends, shortly after its token was sent.
+  wait_for([&] { return metric(*server, "cache_blocks_free") < metric(*server, "cache_blocks"); });
+  EXPECT_EQ(metric(*server, "requests_completed_total"), 0);
 }
 
 TEST_F(ServerTest, AnswersChats) {
