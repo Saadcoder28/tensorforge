@@ -18,8 +18,8 @@ LookupDrafter::LookupDrafter(std::int64_t longest, std::int64_t shortest)
 
 std::vector<std::int32_t> LookupDrafter::draft(std::span<const std::int32_t> text,
                                                std::int64_t limit) {
-  for (std::int64_t length = std::min(longest_, std::ssize(text) - 1); length >= shortest_;
-       --length) {
+  for (std::int64_t length = std::min<std::int64_t>(longest_, std::ssize(text) - 1);
+       length >= shortest_; --length) {
     const auto pattern = text.last(static_cast<std::size_t>(length));
     // The text without its last token, so that the pattern cannot find itself.
     const auto earlier = text.first(text.size() - 1);
