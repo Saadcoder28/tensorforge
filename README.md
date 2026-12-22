@@ -55,7 +55,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | INT8 and INT4 weights | Tested on the CPU | Groups of 32 weights share a scale. INT4 costs a small model much accuracy, see [Performance](#performance). No CUDA kernels yet |
 | Speculative decoding | Tested on the CPU | In `tensorforge-generate`, for one request at a time. Not in the server yet |
 | GPU session script | Rehearsed without a GPU | Build, correctness, timings and hardware counters in one run |
-| Triton kernels | Planned | |
+| Triton kernels | Interpreted and compiled, never run on a GPU | Matrix products in F32, TF32 and BF16, attention and RMSNorm, to compare with the CUDA kernels |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
 
 "Tested" means covered by the automated suite that CI runs on Linux and macOS.
@@ -327,6 +327,7 @@ The main design choices are:
 | `apps/` | `tensorforge-generate`, `-serve`, `-load`, `-bench`, `-perplexity`, `-profile` and `-simulate` |
 | `python/` | Python package |
 | `tests/` | GoogleTest suite and committed reference data |
+| `triton_kernels/` | Triton versions of the main GPU kernels, their tests and benchmark |
 | `tools/` | Model download and reference data generators |
 | `docs/adr/` | Architecture decision records |
 
@@ -515,7 +516,7 @@ build/release/tensorforge-simulate --profile stepped
 4. **Serving.** Done on the CPU: continuous batching, the paged KV cache, the prefix cache and an
    OpenAI-compatible streaming server with a load generator.
 5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.
-6. **Extensions.** Triton kernels, INT8 and INT4, speculative decoding, and
+6. **Extensions.** INT8 and INT4 kernels for CUDA, speculative decoding in the server, and
    multi-GPU execution.
 
 Order and scope may change with measurements. Finished work is listed in

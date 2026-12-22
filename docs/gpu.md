@@ -141,6 +141,46 @@ that a mistake in the script does not cost GPU time. It leaves out the download 
    matrix kernel runs, so leaving them out exaggerates the gain from choosing. If the oracle does not
    beat the best fixed budget by 10 percent even here, the research direction stops.
 
+## Triton kernels
+
+`triton_kernels/kernels.py` has the matrix product, attention and RMSNorm in
+[Triton](https://triton-lang.org/), where a kernel is written per tile and the compiler places it in
+shared memory and divides it among threads. The comparison with the CUDA kernels should show what that
+control is worth, and two things that the CUDA kernels do not have yet:
+
+| Precision | Multiplication | Compiled for `sm_89` to |
+|---|---|---|
+| `ieee` | F32, as in the CUDA kernels | 1024 `fma` instructions per block |
+| `tf32` | Inputs rounded to 19 bits | 32 `mma` instructions, which run on tensor cores |
+| `bf16` | Inputs rounded to 16 bits | 16 `mma` instructions |
+
+SmolLM2's weights are BF16 already, so `bf16` only rounds the activations.
+
+**Evidence so far.** The results agree with PyTorch in Triton's interpreter, which runs on the CPU and
+cannot check `bf16` products or the rounding of `tf32`. All kernels compile for `sm_89`. None has run on
+a GPU. Without a GPU:
+
+```bash
+cd triton_kernels && pip install -r requirements.txt
+TRITON_INTERPRET=1 python -m pytest
+python compile_kernels.py 89
+```
+
+On a GPU, after `tools/gpu_session.sh` and only if its time allows. The packages are about 3 GB, so this
+takes a few minutes before anything runs:
+
+```bash
+sudo apt-get install -y python3-venv
+python3 -m venv /tmp/triton && . /tmp/triton/bin/activate && cd triton_kernels
+pip install -r requirements.txt
+python -m pytest                 # Every test must pass, and none may be skipped
+python benchmark.py ../models/SmolLM2-135M-Instruct > ../results/triton-linear.csv
+python benchmark.py ../models/SmolLM2-135M-Instruct --op attention > ../results/triton-attention.csv
+```
+
+The `torch` rows call cuBLAS, as `cublas` does in `tensorforge-profile`. If those two differ by much, the
+programs measure differently, and the other rows cannot be compared either.
+
 ## Limits
 
 - Head dimensions up to 256, and up to 128 for tiled attention.
