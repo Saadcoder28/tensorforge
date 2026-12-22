@@ -16,12 +16,31 @@ void check_shape(const Tensor& tensor, const Shape& expected, const char* what) 
                                         ", got " + to_string(tensor.shape()));
 }
 
+void check_rows(std::span<const std::int32_t> rows, std::int64_t limit, const char* what) {
+  for (std::int32_t row : rows) {
+    if (row < 0 || row >= limit) throw Error(std::string(what) + ": row out of range");
+  }
+}
+
+// The shape of `tensor` with a different number of rows.
+Shape with_rows(const Tensor& tensor, std::size_t rows) {
+  Shape shape = tensor.shape();
+  shape[0] = static_cast<std::int64_t>(rows);
+  return shape;
+}
+
+std::int64_t row_width(const Tensor& tensor) {
+  return tensor.dim(0) == 0 ? 0 : tensor.size() / tensor.dim(0);
+}
+
 }  // namespace
 
 const char* op_name(Op op) {
   switch (op) {
-    case Op::kEmbed:
-      return "embed";
+    case Op::kGatherRows:
+      return "gather_rows";
+    case Op::kScatterRows:
+      return "scatter_rows";
     case Op::kLinear:
       return "linear";
     case Op::kRmsNorm:
@@ -86,15 +105,26 @@ Tensor Backend::upload(const Tensor& host) {
   return destination;
 }
 
-void Backend::embed(const Tensor& table, std::span<const std::int32_t> tokens, const Tensor& out) {
-  check_f32(table, device(), "embed table");
-  check_f32(out, device(), "embed out");
-  check(table.rank() == 2, "embed: table must have two dimensions");
-  check_shape(out, {static_cast<std::int64_t>(tokens.size()), table.dim(1)}, "embed out");
-  for (std::int32_t token : tokens) {
-    check(token >= 0 && token < table.dim(0), "embed: token id out of range");
-  }
-  observe(Op::kEmbed, out.dim(0), out.dim(1), 0, [&] { run_embed(table, tokens, out); });
+void Backend::gather_rows(const Tensor& source, std::span<const std::int32_t> rows,
+                          const Tensor& out) {
+  check_f32(source, device(), "gather_rows source");
+  check_f32(out, device(), "gather_rows out");
+  check(source.rank() >= 2, "gather_rows: source needs at least two dimensions");
+  check_shape(out, with_rows(source, rows.size()), "gather_rows out");
+  check_rows(rows, source.dim(0), "gather_rows");
+  observe(Op::kGatherRows, out.dim(0), row_width(source), 0,
+          [&] { run_gather_rows(source, rows, out); });
+}
+
+void Backend::scatter_rows(const Tensor& source, std::span<const std::int32_t> rows,
+                           const Tensor& destination) {
+  check_f32(source, device(), "scatter_rows source");
+  check_f32(destination, device(), "scatter_rows destination");
+  check(destination.rank() >= 2, "scatter_rows: destination needs at least two dimensions");
+  check_shape(source, with_rows(destination, rows.size()), "scatter_rows source");
+  check_rows(rows, destination.dim(0), "scatter_rows");
+  observe(Op::kScatterRows, source.dim(0), row_width(destination), 0,
+          [&] { run_scatter_rows(source, rows, destination); });
 }
 
 void Backend::linear(const Tensor& x, const Tensor& weight, const Tensor& out) {
@@ -117,29 +147,48 @@ void Backend::rms_norm(const Tensor& x, const Tensor& weight, float eps, const T
   observe(Op::kRmsNorm, x.dim(0), x.dim(1), 0, [&] { run_rms_norm(x, weight, eps, out); });
 }
 
-void Backend::apply_rope(const Tensor& x, const Tensor& cos, const Tensor& sin) {
+void Backend::apply_rope(const Tensor& x, const Tensor& cos, const Tensor& sin,
+                         std::span<const std::int32_t> positions) {
   check_f32(x, device(), "apply_rope x");
   check_f32(cos, device(), "apply_rope cos");
   check_f32(sin, device(), "apply_rope sin");
   check(x.rank() == 3 && x.dim(2) % 2 == 0, "apply_rope: x must be [rows, heads, even head_dim]");
-  check_shape(cos, {x.dim(0), x.dim(2) / 2}, "apply_rope cos");
+  check(cos.rank() == 2 && static_cast<std::int64_t>(positions.size()) == x.dim(0),
+        "apply_rope: needs a [positions, half] table and one position per row");
+  check_shape(cos, {cos.dim(0), x.dim(2) / 2}, "apply_rope cos");
   check_shape(sin, cos.shape(), "apply_rope sin");
-  observe(Op::kRope, x.dim(0), x.dim(1) * x.dim(2), 0, [&] { run_apply_rope(x, cos, sin); });
+  check_rows(positions, cos.dim(0), "apply_rope");
+  observe(Op::kRope, x.dim(0), x.dim(1) * x.dim(2), 0,
+          [&] { run_apply_rope(x, cos, sin, positions); });
 }
 
-void Backend::attention(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& out) {
+void Backend::attention(const Tensor& q, const Tensor& k, const Tensor& v,
+                        const AttentionBatch& batch, const Tensor& out) {
   check_f32(q, device(), "attention q");
   check_f32(k, device(), "attention k");
   check_f32(v, device(), "attention v");
   check_f32(out, device(), "attention out");
   check(q.rank() == 3 && k.rank() == 3, "attention: q and k must have three dimensions");
   check(k.dim(1) > 0 && q.dim(1) % k.dim(1) == 0, "attention: kv_heads must divide heads");
-  check(k.dim(0) >= q.dim(0), "attention: the context must include the query rows");
   check_shape(k, {k.dim(0), k.dim(1), q.dim(2)}, "attention k");
   check_shape(v, k.shape(), "attention v");
   check_shape(out, q.shape(), "attention out");
-  observe(Op::kAttention, q.dim(0), q.dim(1) * q.dim(2), k.dim(0),
-          [&] { run_attention(q, k, v, out); });
+  check(batch.block_tokens > 0, "attention: block_tokens must be positive");
+  std::int64_t rows = 0;
+  std::int64_t context = 0;
+  for (const AttentionSequence& sequence : batch.sequences) {
+    check(sequence.rows > 0 && sequence.context >= sequence.rows,
+          "attention: the context must include the query rows");
+    const std::int64_t needed = (sequence.context - 1) / batch.block_tokens + 1;
+    check(static_cast<std::int64_t>(sequence.blocks.size()) >= needed,
+          "attention: too few blocks for the context");
+    check_rows(sequence.blocks, k.dim(0) / batch.block_tokens, "attention blocks");
+    rows += sequence.rows;
+    context += sequence.context;
+  }
+  check(rows == q.dim(0), "attention: the sequences do not cover the query rows");
+  observe(Op::kAttention, rows, q.dim(1) * q.dim(2), context,
+          [&] { run_attention(q, k, v, batch, out); });
 }
 
 void Backend::gated_silu(const Tensor& gate, const Tensor& up, const Tensor& out) {

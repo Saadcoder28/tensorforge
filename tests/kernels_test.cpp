@@ -130,13 +130,11 @@ TEST(RopeTest, DotProductDependsOnRelativePosition) {
   rope_table(cos.data(), sin.data(), kPositions, kDim, 10000.0);
   const auto q = random_values(kDim, 3);
   const auto k = random_values(kDim, 4);
-  const auto rotated_dot = [&](std::int64_t q_position, std::int64_t k_position) {
+  const auto rotated_dot = [&](std::int32_t q_position, std::int32_t k_position) {
     auto rotated_q = q;
     auto rotated_k = k;
-    apply_rope(rotated_q.data(), cos.data() + q_position * kDim / 2,
-               sin.data() + q_position * kDim / 2, 1, 1, kDim);
-    apply_rope(rotated_k.data(), cos.data() + k_position * kDim / 2,
-               sin.data() + k_position * kDim / 2, 1, 1, kDim);
+    apply_rope(rotated_q.data(), cos.data(), sin.data(), {&q_position, 1}, 1, kDim);
+    apply_rope(rotated_k.data(), cos.data(), sin.data(), {&k_position, 1}, 1, kDim);
     return dot(rotated_q.data(), rotated_k.data(), kDim);
   };
   EXPECT_NEAR(rotated_dot(9, 4), rotated_dot(55, 50), 1e-4f);
@@ -149,34 +147,42 @@ TEST(RopeTest, PositionZeroIsTheIdentity) {
   rope_table(cos.data(), sin.data(), 1, 8, 10000.0);
   auto x = random_values(8, 5);
   const auto original = x;
-  apply_rope(x.data(), cos.data(), sin.data(), 1, 1, 8);
+  const std::int32_t position = 0;
+  apply_rope(x.data(), cos.data(), sin.data(), {&position, 1}, 1, 8);
   EXPECT_EQ(x, original);
 }
 
 TEST(AttentionTest, IgnoresFuturePositions) {
-  const AttentionShape shape{.queries = 4, .past = 0, .heads = 4, .kv_heads = 2, .head_dim = 8};
+  const AttentionShape shape{.heads = 4, .kv_heads = 2, .head_dim = 8};
+  const std::int32_t block = 0;
+  const AttentionSequence sequence{4, 4, {&block, 1}};
+  const AttentionBatch batch{{&sequence, 1}, 4};
   const auto q = random_values(4 * 4 * 8, 6);
   auto k = random_values(4 * 2 * 8, 7);
   auto v = random_values(4 * 2 * 8, 8);
   ThreadPool pool(2);
   std::vector<float> before(q.size());
   std::vector<float> after(q.size());
-  attention(q.data(), k.data(), v.data(), before.data(), shape, pool);
+  attention(q.data(), k.data(), v.data(), before.data(), shape, batch, pool);
   for (std::size_t i = 3 * 2 * 8; i < k.size(); ++i) k[i] = v[i] = 100.0f;
-  attention(q.data(), k.data(), v.data(), after.data(), shape, pool);
+  attention(q.data(), k.data(), v.data(), after.data(), shape, batch, pool);
   const std::size_t last_row = 3 * 4 * 8;
   EXPECT_TRUE(std::equal(before.begin(), before.begin() + last_row, after.begin()));
   EXPECT_FALSE(std::equal(before.begin() + last_row, before.end(), after.begin() + last_row));
 }
 
 TEST(AttentionTest, UniformScoresAverageTheValues) {
-  const AttentionShape shape{.queries = 1, .past = 3, .heads = 1, .kv_heads = 1, .head_dim = 2};
+  const AttentionShape shape{.heads = 1, .kv_heads = 1, .head_dim = 2};
+  // Positions 0 to 3 are in block 1 and then block 0.
+  const std::vector<std::int32_t> blocks = {1, 0};
+  const AttentionSequence sequence{1, 4, blocks};
+  const AttentionBatch batch{{&sequence, 1}, 2};
   const std::vector<float> q = {0, 0};
   const std::vector<float> k(8, 1.0f);
   const std::vector<float> v = {1, 10, 2, 20, 3, 30, 4, 40};
   std::vector<float> out(2);
   ThreadPool pool(1);
-  attention(q.data(), k.data(), v.data(), out.data(), shape, pool);
+  attention(q.data(), k.data(), v.data(), out.data(), shape, batch, pool);
   EXPECT_EQ(out, (std::vector<float>{2.5f, 25.0f}));
 }
 

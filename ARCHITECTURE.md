@@ -5,7 +5,7 @@ apps/generate.cpp        command line, ChatML prompt
       │
 Tokenizer ── generate() ── Sampler          text ⇄ tokens, the decode loop, token choice
                  │
-             LlamaModel ── KvCache          order of operations, cached keys and values
+             LlamaModel ── KvBlockPool      order of operations, cached keys and values
                  │
               Backend                       shape checks, kernel choice, timing
                  │
@@ -28,23 +28,32 @@ Everything is dense and row-major.
 | Linear weight | `[out, in]` | Checkpoint order. Each output is a dot product of contiguous rows. |
 | Hidden states | `[position, hidden]` | One token's features are contiguous. |
 | Query | `[position, heads, head_dim]` | Same memory as the flat projection output, so no transpose. |
-| Cached key, value | `[position, kv_heads, head_dim]` | New positions append in place. A page is one contiguous block. |
+| Cached key, value | `[block · block_tokens + offset, kv_heads, head_dim]` | A block is contiguous, and any free block fits any sequence. |
 
 ## One forward pass
 
-`LlamaModel::forward` takes any number of tokens and a cache that knows how many positions came
-before. Prefill passes the prompt, chunked prefill passes slices of it, and decoding passes one
-token. For each layer:
+`LlamaModel::forward` takes a batch of sequences, each with any number of new tokens and its own
+cache. Prefill passes a prompt, chunked prefill passes slices of it, and decoding passes one token.
+One batch can mix them. All new tokens become rows of the same matrices, so the linear layers do not
+know that sequences exist. Only three things are per sequence: positions, cache rows and what
+attention may see. For each layer:
 
-1. Normalize the hidden states and project them to query, key and value. Key and value are written
-   directly into the cache.
+1. Normalize the hidden states and project them to query, key and value.
 2. Rotate query and key by their absolute positions.
-3. Attend from the new rows to every cached row at or before each one.
-4. Project back and add to the hidden states.
-5. Normalize again, apply the gated MLP and add.
+3. Store the new keys and values in the cache blocks of their sequence.
+4. Attend from each new row to the cached rows of its own sequence at or before it.
+5. Project back and add to the hidden states.
+6. Normalize again, apply the gated MLP and add.
 
-The cache length advances only after the last layer. If a pass throws, the cache still describes the
-state before it.
+The blocks are reserved before any work starts, and the cache lengths advance only after the last
+layer. If a pass throws, every cache still describes the state before it.
+
+## KV cache memory
+
+`KvBlockPool` allocates all cache memory once and cuts it into blocks of a fixed number of positions,
+each covering every layer. `SequenceCache` holds the blocks of one sequence and returns them when it
+is truncated or destroyed. Fixed-size blocks cannot fragment the pool, and a sequence wastes less
+than one block. Blocks are not shared between sequences yet.
 
 ## Ownership and threads
 

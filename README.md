@@ -197,7 +197,7 @@ flowchart TD
   CLI --> TOK["Tokenizer, StreamDecoder"]
   GEN --> SAM["Sampler"]
   GEN --> MODEL["LlamaModel: order of operations"]
-  MODEL --> KV["KvCache"]
+  MODEL --> KV["KvBlockPool, SequenceCache"]
   MODEL --> BE["Backend: shape checks, kernel selection, timing"]
   BE --> CPU["CpuBackend, ThreadPool, CPU kernels"]
   BE -.-> CUDA["CUDA backend (planned)"]

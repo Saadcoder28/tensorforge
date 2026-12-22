@@ -16,6 +16,7 @@ add_executable(tensorforge_tests
   json_test.cpp
   kernels_reference_test.cpp
   kernels_test.cpp
+  kv_cache_test.cpp
   llama_test.cpp
   model_reference_test.cpp
   planner_test.cpp

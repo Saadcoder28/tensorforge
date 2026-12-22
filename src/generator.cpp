@@ -48,7 +48,9 @@ GenerationResult generate(const LlamaModel& model, std::span<const std::int32_t>
   const Clock::time_point start = Clock::now();
   // The last generated token is returned but never fed back, so it needs no cache row.
   const std::int64_t room = config.max_positions - prompt_size;
-  KvCache cache(model.backend(), config, prompt_size + std::min(options.max_new_tokens - 1, room));
+  const std::int64_t positions = prompt_size + std::min(options.max_new_tokens - 1, room);
+  KvBlockPool pool(model.backend(), config, /*blocks=*/1, /*block_tokens=*/positions);
+  SequenceCache cache(pool);
   Sampler sampler(options.sampling);
 
   const std::int64_t chunk = options.prefill_chunk > 0 ? options.prefill_chunk : prompt_size;

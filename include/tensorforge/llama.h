@@ -13,6 +13,13 @@ namespace tensorforge {
 
 enum class Logits : std::uint8_t { kLastPosition, kEveryPosition };
 
+// The new tokens of one sequence, to run at the positions that follow its cache.
+struct SequenceInput {
+  std::span<const std::int32_t> tokens;
+  SequenceCache* cache;
+  Logits logits = Logits::kLastPosition;
+};
+
 // A Llama-architecture decoder. It only decides which operations run and in what order; the backend
 // does all arithmetic, so the same code drives every device. Immutable after loading.
 class LlamaModel {
@@ -23,10 +30,13 @@ class LlamaModel {
   const ModelConfig& config() const { return config_; }
   Backend& backend() const { return *backend_; }
 
-  // Runs `tokens` at the positions that follow the cache and appends them to it. Returns logits
-  // [rows, vocab_size] on the backend's device, with one row or one per token. Prefill, chunked
-  // prefill and single-token decoding are all this call, with different token counts.
-  Tensor forward(std::span<const std::int32_t> tokens, KvCache& cache,
+  // Runs new tokens for a batch of sequences in one pass and appends them to the caches. Returns
+  // logits [rows, vocab_size] on the backend's device: for each sequence in order, one row, or one
+  // per token. Prefill, chunked prefill and decoding are all this call with different token counts,
+  // and one batch can mix them. All caches must share a pool. Takes the blocks it needs from the
+  // pool, and throws before running anything if there are too few.
+  Tensor forward(std::span<const SequenceInput> batch) const;
+  Tensor forward(std::span<const std::int32_t> tokens, SequenceCache& cache,
                  Logits logits = Logits::kLastPosition) const;
 
  private:

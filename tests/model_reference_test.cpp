@@ -47,7 +47,8 @@ TEST(ModelReferenceTest, TokensLogitsAndGreedyTextMatchTransformers) {
     ASSERT_EQ(tokenizer.encode(test_case.at("text").as_string()), tokens);
 
     const Tensor expected = reference.load_f32("logits." + std::to_string(index));
-    KvCache cache(backend, model.config(), static_cast<std::int64_t>(tokens.size()));
+    KvBlockPool pool(backend, model.config(), 64, 16);
+    SequenceCache cache(pool);
     const Tensor all = model.forward(tokens, cache, Logits::kEveryPosition);
     const Tensor actual = all.slice(all.dim(0) - expected.dim(0), expected.dim(0));
     for (std::size_t i = 0; i < expected.host<float>().size(); ++i) {

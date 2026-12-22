@@ -1,5 +1,6 @@
 #include "tensorforge/llama.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -51,48 +52,83 @@ LlamaModel LlamaModel::load(const std::filesystem::path& directory, Backend& bac
   return model;
 }
 
-Tensor LlamaModel::forward(std::span<const std::int32_t> tokens, KvCache& cache,
+Tensor LlamaModel::forward(std::span<const std::int32_t> tokens, SequenceCache& cache,
                            Logits logits) const {
+  const SequenceInput input{tokens, &cache, logits};
+  return forward({&input, 1});
+}
+
+Tensor LlamaModel::forward(std::span<const SequenceInput> batch) const {
   const ModelConfig& c = config_;
   Backend& device = *backend_;
-  const auto rows = static_cast<std::int64_t>(tokens.size());
-  const std::int64_t past = cache.length();
-  const std::int64_t context = past + rows;
-  check(rows > 0, "forward: no tokens");
-  check(context <= cache.capacity(), "forward: the KV cache is full");
-  check(context <= c.max_positions, "forward: sequence exceeds the model's maximum length");
+  check(!batch.empty(), "forward: the batch is empty");
+  const KvBlockPool& pool = batch.front().cache->pool();
 
+  std::vector<std::int32_t> tokens;
+  std::vector<std::int32_t> positions;
+  std::vector<std::int32_t> cache_rows;  // Where each new key and value is stored.
+  std::vector<std::int32_t> logit_rows;  // Which hidden states become logits.
+  for (const SequenceInput& input : batch) {
+    const auto rows = static_cast<std::int64_t>(input.tokens.size());
+    const std::int64_t past = input.cache->length();
+    check(rows > 0, "forward: a sequence has no tokens");
+    check(&input.cache->pool() == &pool, "forward: caches must share a pool");
+    check(
+        std::count_if(batch.begin(), batch.end(),
+                      [&](const SequenceInput& other) { return other.cache == input.cache; }) == 1,
+        "forward: a sequence appears twice in the batch");
+    check(past + rows <= c.max_positions, "forward: sequence exceeds the model's maximum length");
+    for (std::int32_t token : input.tokens) {
+      check(token >= 0 && token < c.vocab_size, "forward: token id out of range");
+    }
+    check(input.cache->try_reserve(past + rows), "forward: the KV cache is full");
+    for (std::int64_t i = 0; i < rows; ++i) {
+      if (input.logits == Logits::kEveryPosition || i + 1 == rows) {
+        logit_rows.push_back(static_cast<std::int32_t>(tokens.size()));
+      }
+      tokens.push_back(input.tokens[static_cast<std::size_t>(i)]);
+      positions.push_back(static_cast<std::int32_t>(past + i));
+      cache_rows.push_back(input.cache->row(past + i));
+    }
+  }
+  // Only now, because reserving may move the block lists that the spans point into.
+  std::vector<AttentionSequence> sequences;
+  for (const SequenceInput& input : batch) {
+    const auto rows = static_cast<std::int64_t>(input.tokens.size());
+    sequences.push_back({rows, input.cache->length() + rows, input.cache->blocks()});
+  }
+  const AttentionBatch attention_batch{sequences, pool.block_tokens()};
+
+  const auto rows = static_cast<std::int64_t>(tokens.size());
   const auto scratch = [&device](Shape shape) {
     return device.allocate(DType::kF32, std::move(shape));
   };
-  Tensor hidden = scratch({rows, c.hidden_size});  // The residual stream.
+  const Tensor hidden = scratch({rows, c.hidden_size});  // The residual stream.
   const Tensor normed = scratch({rows, c.hidden_size});
   const Tensor update = scratch({rows, c.hidden_size});
   const Tensor query = scratch({rows, c.heads, c.head_dim});
+  const Tensor key = scratch({rows, c.kv_heads, c.head_dim});
+  const Tensor value = scratch({rows, c.kv_heads, c.head_dim});
   const Tensor attended = scratch({rows, c.heads, c.head_dim});
   const Tensor gate = scratch({rows, c.intermediate_size});
   const Tensor up = scratch({rows, c.intermediate_size});
-  const Tensor cos = rope_cos_.slice(past, rows);
-  const Tensor sin = rope_sin_.slice(past, rows);
   const Shape flat_query = {rows, c.heads * c.head_dim};
   const Shape flat_kv = {rows, c.kv_heads * c.head_dim};
 
-  device.embed(embedding_, tokens, hidden);
+  device.gather_rows(embedding_, tokens, hidden);
   for (std::int64_t i = 0; i < c.layers; ++i) {
     const Layer& layer = layers_[static_cast<std::size_t>(i)];
-    const Tensor keys = cache.keys(i, context);
-    const Tensor values = cache.values(i, context);
-    const Tensor new_keys = keys.slice(past, rows);
-    const Tensor new_values = values.slice(past, rows);
 
-    // hidden += attention(norm(hidden)). Keys and values are projected straight into the cache.
+    // hidden += attention(norm(hidden))
     device.rms_norm(hidden, layer.attention_norm, c.rms_norm_eps, normed);
     device.linear(normed, layer.query, query.reshape(flat_query));
-    device.linear(normed, layer.key, new_keys.reshape(flat_kv));
-    device.linear(normed, layer.value, new_values.reshape(flat_kv));
-    device.apply_rope(query, cos, sin);
-    device.apply_rope(new_keys, cos, sin);
-    device.attention(query, keys, values, attended);
+    device.linear(normed, layer.key, key.reshape(flat_kv));
+    device.linear(normed, layer.value, value.reshape(flat_kv));
+    device.apply_rope(query, rope_cos_, rope_sin_, positions);
+    device.apply_rope(key, rope_cos_, rope_sin_, positions);
+    device.scatter_rows(key, cache_rows, pool.keys(i));
+    device.scatter_rows(value, cache_rows, pool.values(i));
+    device.attention(query, pool.keys(i), pool.values(i), attention_batch, attended);
     device.linear(attended.reshape(flat_query), layer.attention_output, update);
     device.add(hidden, update);
 
@@ -105,12 +141,16 @@ Tensor LlamaModel::forward(std::span<const std::int32_t> tokens, KvCache& cache,
     device.add(hidden, update);
   }
 
-  // The output projection is the largest matrix in a small model. Prefill needs only its last row.
-  if (logits == Logits::kLastPosition) hidden = hidden.slice(rows - 1, 1);
-  device.rms_norm(hidden, final_norm_, c.rms_norm_eps, hidden);
-  const Tensor result = scratch({hidden.dim(0), c.vocab_size});
-  device.linear(hidden, output_, result);
-  cache.advance(rows);
+  // The output projection is the largest matrix in a small model, so it runs only where needed.
+  const auto outputs = static_cast<std::int64_t>(logit_rows.size());
+  const Tensor selected = scratch({outputs, c.hidden_size});
+  device.gather_rows(hidden, logit_rows, selected);
+  device.rms_norm(selected, final_norm_, c.rms_norm_eps, selected);
+  const Tensor result = scratch({outputs, c.vocab_size});
+  device.linear(selected, output_, result);
+  for (const SequenceInput& input : batch) {
+    input.cache->advance(static_cast<std::int64_t>(input.tokens.size()));
+  }
   return result;
 }
 
