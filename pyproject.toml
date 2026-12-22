@@ -1,0 +1,29 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "tensorforge"
+version = "0.1.0"
+description = "Transformer inference engine written from the kernels up in C++20 and CUDA"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.scikit-build]
+minimum-version = "0.10"
+build-dir = "build/python"
+wheel.packages = ["python/tensorforge"]
+build.targets = ["_core"]
+install.components = ["python"]
+
+[tool.scikit-build.cmake.define]
+TENSORFORGE_PYTHON = "ON"
+TENSORFORGE_BUILD_TESTS = "OFF"
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
