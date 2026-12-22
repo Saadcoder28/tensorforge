@@ -86,5 +86,28 @@ TEST(KvCacheTest, RandomUseNeverSharesOrLosesABlock) {
   }
 }
 
+TEST(KvCacheTest, SharedBlocksOutliveTheirWriter) {
+  cpu::CpuBackend backend(1);
+  KvBlockPool pool(backend, small_config(), 4, 4);
+  SequenceCache reader(pool);
+  {
+    SequenceCache writer(pool);
+    ASSERT_TRUE(writer.try_reserve(8));
+    writer.advance(8);
+    reader.adopt(writer.blocks());
+    EXPECT_EQ(reader.length(), 8);
+    EXPECT_EQ(pool.free_blocks(), 2);
+    EXPECT_THROW(reader.adopt(writer.blocks()), Error);  // Not empty.
+    EXPECT_THROW(writer.truncate(6), Error);             // Would overwrite what `reader` sees.
+    EXPECT_EQ(writer.length(), 8);
+    writer.truncate(4);  // Ends between blocks, so nothing shared is overwritten.
+  }
+  EXPECT_EQ(pool.free_blocks(), 2);
+  reader.truncate(6);  // The only user now.
+  reader.truncate(0);
+  EXPECT_EQ(pool.free_blocks(), 4);
+  EXPECT_THROW(pool.retain(0), Error);
+}
+
 }  // namespace
 }  // namespace tensorforge

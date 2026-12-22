@@ -32,6 +32,13 @@ class EngineTest : public testing::Test {
     return generate(model_, request.prompt, request.options).tokens;
   }
 
+  // Every block is either free or remembered as a prefix. Nothing leaked.
+  static void expect_idle(const Engine& engine) {
+    EXPECT_EQ(engine.pool().free_blocks() + engine.prefix_cache().blocks(),
+              engine.pool().total_blocks());
+    EXPECT_EQ(engine.prefix_cache().evictable_blocks(), engine.prefix_cache().blocks());
+  }
+
   cpu::CpuBackend backend_{2};
   LlamaModel model_ =
       LlamaModel::load(std::filesystem::path(TENSORFORGE_FIXTURE_DIR) / "tiny_llama", backend_);
@@ -71,7 +78,7 @@ TEST_F(EngineTest, BatchedOutputEqualsRunningAlone) {
       EXPECT_EQ(results[i].finish_reason, FinishReason::kMaxNewTokens);
     }
     EXPECT_GT(largest_batch, 1);
-    EXPECT_EQ(engine.pool().free_blocks(), engine.pool().total_blocks());
+    expect_idle(engine);
   }
 }
 
@@ -108,7 +115,7 @@ TEST_F(EngineTest, CancelsQueuedAndRunningRequests) {
   EXPECT_EQ(results[1].finish_reason, FinishReason::kCancelled);
   EXPECT_TRUE(results[1].tokens.empty());
   EXPECT_EQ(results[2].tokens.size(), 20u);
-  EXPECT_EQ(engine.pool().free_blocks(), engine.pool().total_blocks());
+  expect_idle(engine);
 }
 
 TEST_F(EngineTest, StopsWhenTheContextIsFull) {
@@ -165,7 +172,69 @@ TEST_F(EngineTest, AcceptsRequestsFromOtherThreads) {
   }
   for (std::thread& client : clients) client.join();
   EXPECT_FALSE(engine.step());
-  EXPECT_EQ(engine.pool().free_blocks(), engine.pool().total_blocks());
+  expect_idle(engine);
+}
+
+// Requests repeat a few long prefixes with different endings, in a cache too small to keep them
+// all.
+TEST_F(EngineTest, SharedPrefixesNeverChangeTheOutput) {
+  const auto make = [](int index) {
+    EngineRequest request = make_request(index);
+    std::vector<std::int32_t> prompt;
+    for (int i = 0; i < 10 + index % 3 * 15; ++i) prompt.push_back((index % 5 * 101 + i * 7) % 512);
+    prompt.insert(prompt.end(), request.prompt.begin(),
+                  request.prompt.begin() + std::min<std::ptrdiff_t>(4, std::ssize(request.prompt)));
+    request.prompt = std::move(prompt);
+    return request;
+  };
+  EngineOptions options{.cache_blocks = 24, .block_tokens = 4, .max_running = 4};
+  options.policy.token_budget = 13;
+  Engine engine(model_, latency_, options);
+  std::map<int, GenerationResult> results;
+  std::int64_t cached = 0;
+  for (int i = 0; i < 60; ++i) {
+    EngineRequest request = make(i);
+    request.on_finish = [&, i](const GenerationResult& result) {
+      results[i] = result;
+      cached += result.cached_prompt_tokens;
+    };
+    engine.submit(std::move(request));
+  }
+  engine.run_until_idle();
+  ASSERT_EQ(results.size(), 60u);
+  for (int i = 0; i < 60; ++i) EXPECT_EQ(results[i].tokens, alone(make(i))) << "request " << i;
+  EXPECT_GT(cached, 0);
+  expect_idle(engine);
+}
+
+TEST_F(EngineTest, ReusesPromptsAndAnswers) {
+  EngineOptions options{.block_tokens = 4};
+  for (bool enabled : {true, false}) {
+    options.prefix_cache = enabled;
+    Engine engine(model_, latency_, options);
+    GenerationResult result;
+    const auto run = [&](std::vector<std::int32_t> prompt) {
+      EngineRequest request;
+      request.prompt = std::move(prompt);
+      request.options.max_new_tokens = 8;
+      request.options.ignore_eos = true;
+      request.on_finish = [&](const GenerationResult& finished) { result = finished; };
+      engine.submit(std::move(request));
+      engine.run_until_idle();
+    };
+    std::vector<std::int32_t> conversation = {5, 6, 7, 8, 9, 10, 11, 12};
+    run(conversation);
+    EXPECT_EQ(result.cached_prompt_tokens, 0);
+    run(conversation);  // The last prompt token must run, so its block cannot be reused.
+    EXPECT_EQ(result.cached_prompt_tokens, enabled ? 4 : 0);
+    // The next turn contains the answer. Its 8 + 8 tokens would fill four blocks, but the last
+    // token was only sampled and never fed back, so three are full.
+    conversation.insert(conversation.end(), result.tokens.begin(), result.tokens.end());
+    conversation.push_back(3);
+    run(conversation);
+    EXPECT_EQ(result.cached_prompt_tokens, enabled ? 12 : 0);
+    expect_idle(engine);
+  }
 }
 
 }  // namespace
