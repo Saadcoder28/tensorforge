@@ -72,7 +72,8 @@ much this matters once real tables exist.
 
 ## What this means for the GPU work
 
-1. Measure latency tables first, before building the full server. Two features decide the outcome:
+1. Measure latency tables first, before building the full server. `tensorforge-profile` does this, and
+   [gpu.md](gpu.md) describes the run. Two features decide the outcome:
    whether run time ever falls as rows grow, and how much of a whole iteration the steps make up.
 2. Rerun this comparison with the measured tables. If the oracle still gains under 10 percent, stop
    and switch to the fallback, as the study planned.

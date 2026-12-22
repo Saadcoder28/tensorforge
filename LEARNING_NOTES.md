@@ -222,6 +222,39 @@ Three design choices to be able to defend:
 - **One thread owns the model.** Other threads only touch a locked queue, so no lock is held while the
   model runs or a callback is active.
 
+## 17. Matrix multiply on a GPU
+
+**Status: this section explains the design. None of it has been measured here yet.**
+
+A GPU runs threads in warps of 32 that execute the same instruction together. Warps are grouped into
+blocks, and only the threads of one block can share memory on the chip or wait for each other.
+
+Computing one output element per thread (`naive`) reads the same rows from global memory over and over.
+For `M` rows and `N` outputs, each input value is fetched up to `N` times and each weight `M` times. The
+fix is the CPU's fix at two levels:
+
+- **Shared memory tile.** A block computes a 64 x 128 patch of the output. It copies the 64 input rows
+  and 128 weight rows it needs, 16 columns at a time, and all its threads read that copy.
+- **Register tile.** Each thread computes an 8 x 8 patch of that. For one `k` it reads 8 values of `x`
+  and 8 of `w`, and does 64 multiply-adds with them. One element at a time would need 128 reads.
+
+Two barriers per step keep this correct. The first waits until the copy is complete before anyone reads
+it. The second waits until everyone has finished reading before the next copy overwrites it. Leave out
+either and most runs may still look right.
+
+**Why other kernels exist.** The tiled kernel always computes whole 64-row patches. Decoding one
+request has one row, so 63 of 64 rows would be wasted. `dot` gives a whole warp to each weight row
+instead. Each thread sums every 32nd group of four values, and five shuffle steps add the 32 partial
+sums: distance 16, 8, 4, 2, 1. It wastes nothing on missing rows, but it reads the weights again for
+every 4 rows, which should make it slow for large batches.
+
+So the fastest kernel should depend on the batch size, and the tiled kernels' time should rise in
+steps. That is the premise of the research question.
+
+**Testing without the hardware.** Kernel source is almost ordinary C++. The tests define the CUDA
+keywords for the host, start one CPU thread per CUDA thread and use a real barrier. ThreadSanitizer then
+reports a missing `__syncthreads()` as a data race. This proves the logic, and says nothing about speed.
+
 ## Questions to practise
 
 1. Decoding is slower per token than prefill on the same hardware. Why, and what are three remedies?
@@ -236,6 +269,10 @@ Three design choices to be able to defend:
 10. Why does goodput fall, rather than level off, when arrivals exceed capacity?
 11. How large should a cache block be? What gets worse at 1 token, and at 1,024?
 12. A client disconnects while its request is in the running batch. When are its blocks safe to reuse?
+13. Why does an 8 x 8 register tile need fewer shared-memory reads than 64 separate dot products?
+14. Remove the second `__syncthreads()` in `linear_tiled`. What goes wrong, and why only sometimes?
+15. One request is decoding. Which matrix kernel should run, and what changes at 64 requests?
+16. Why does timing only the matrix products overstate the gain from choosing kernels?
 
 ## Build it yourself
 

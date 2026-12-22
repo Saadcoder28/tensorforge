@@ -14,8 +14,8 @@ together, from measured latency. Today it runs on the CPU. That path matches Hug
 Transformers and will be the reference that the CUDA kernels are tested against.
 
 > **Status: early development.** The CPU path works and is tested, including continuous batching.
-> Latency-aware scheduling policies run in simulation. There is no GPU code or server yet. See
-> [Project status](#project-status).
+> Latency-aware scheduling policies run in simulation. CUDA matrix kernels exist but have not run on a
+> GPU yet, and there is no server. See [Project status](#project-status).
 
 **Contents:**
 [Status](#project-status) ·
@@ -42,7 +42,9 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
 | Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
 | Iteration planner and workload simulator | Tested | Drives the engine with a fixed token budget by default. Policies compared on invented latency profiles only. |
-| CUDA and Triton kernels | Planned | Includes tiled, FlashAttention-style attention |
+| CUDA matrix kernels | Experimental | Five kernels and cuBLAS behind one interface. Compiled, and checked by running their source on the CPU. **Not yet run on a GPU.** See [docs/gpu.md](docs/gpu.md) |
+| Kernel profiler | Tested on the CPU | Times every kernel on a model's matrix shapes and feeds the simulator |
+| Other CUDA and Triton kernels | Planned | Includes tiled, FlashAttention-style attention |
 | Prefix cache, server, Python bindings | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
 
@@ -207,7 +209,7 @@ flowchart TD
   MODEL --> KV["KvBlockPool, SequenceCache"]
   MODEL --> BE["Backend: shape checks, kernel selection, timing"]
   BE --> CPU["CpuBackend, ThreadPool, CPU kernels"]
-  BE -.-> CUDA["CUDA backend (planned)"]
+  BE -.-> CUDA["CudaBackend: matrix kernels only"]
 ```
 
 The main design choices are:
@@ -235,8 +237,9 @@ The main design choices are:
 | `include/tensorforge/` | Public headers |
 | `src/` | Model, generation, tokenizer and file readers |
 | `src/cpu/` | CPU backend and kernels |
-| `src/sched/` | Latency models, iteration planner and simulator |
-| `apps/` | `tensorforge-generate`, `tensorforge-bench` and `tensorforge-simulate` |
+| `src/cuda/` | CUDA backend and kernels |
+| `src/sched/` | Latency models, kernel profiler, iteration planner and simulator |
+| `apps/` | `tensorforge-generate`, `-bench`, `-profile` and `-simulate` |
 | `tests/` | GoogleTest suite and committed reference data |
 | `tools/` | Model download and reference data generators |
 | `docs/adr/` | Architecture decision records |
@@ -248,6 +251,7 @@ Expected values come from PyTorch and Transformers, not from TensorForge's own o
 | Level | Check |
 |---|---|
 | Kernel | RMSNorm, RoPE, attention, gated SiLU and softmax against PyTorch or Transformers. The tiled linear kernel against a double-precision loop. |
+| CUDA kernel source | Executed on the CPU against a double-precision product, also under the thread sanitizer |
 | Model | Logits and greedy tokens of a tiny random Llama model against Transformers, including cached prefill in several chunk sizes |
 | Tokenizer | Token ids against Hugging Face tokenizers, and round trips of arbitrary bytes |
 | Robustness | Corrupt files, bad shapes, a failed forward pass and concurrent callers |
@@ -337,7 +341,8 @@ build/release/tensorforge-simulate --profile stepped
 1. **CPU reference path.** Done.
 2. **Scheduler and simulator.** Done: policies as pure functions, replayed against synthetic
    workloads.
-3. **CUDA backend.** Matrix multiplication, normalization, RoPE and tiled attention, each checked
+3. **CUDA backend.** In progress. Matrix multiplication is written and awaits its first GPU run.
+   Normalization, RoPE and tiled attention, each checked
    against the CPU path and compared with PyTorch and cuBLAS.
 4. **Serving.** Continuous batching and the paged KV cache are done on the CPU. Next are prefix reuse,
    the GPU memory pool and an OpenAI-compatible streaming server.
@@ -357,19 +362,20 @@ Order and scope may change with measurements. Finished work is listed in
 | `debug` | No optimization, for debugging |
 | `asan` | Address and undefined-behavior sanitizers |
 | `tsan` | Thread sanitizer |
+| `cuda` | Adds the CUDA backend. Needs the CUDA toolkit, see [docs/gpu.md](docs/gpu.md) |
 
 Each preset configures, builds and tests the same way as in [Build and test](#build-and-test), into
 `build/<preset>`. All presets treat compiler warnings as errors.
 
 CI runs on every pull request: GCC and Clang on Linux, Apple Clang on Apple silicon, both sanitizer
-presets, and a formatting check.
+presets, a CUDA build without a GPU, and a formatting check.
 
 ### Contributing
 
 Bug reports and focused pull requests are welcome. For larger changes, open an issue first.
 
 - Add tests with the code. New kernels need a comparison with an independent reference.
-- Format with clang-format 18: `git ls-files '*.h' '*.cpp' | xargs clang-format-18 -i`
+- Format with clang-format 18: `git ls-files '*.h' '*.cpp' '*.cu' | xargs clang-format-18 -i`
 - Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages.
 - Report the hardware, compiler and command with any performance figure.
 - Record decisions with lasting consequences in `docs/adr`.
@@ -379,6 +385,7 @@ Bug reports and focused pull requests are welcome. For larger changes, open an i
 - [ARCHITECTURE.md](ARCHITECTURE.md): layers, data layout, ownership and current limits
 - [LEARNING_NOTES.md](LEARNING_NOTES.md): the concepts behind each component, with exercises
 - [docs/scheduling.md](docs/scheduling.md): the planner, the simulator and first findings
+- [docs/gpu.md](docs/gpu.md): the CUDA kernels, how they are tested, and the plan for the first GPU run
 - [docs/adr](docs/adr): architecture decision records
 - [CHANGELOG.md](CHANGELOG.md): notable changes
 
