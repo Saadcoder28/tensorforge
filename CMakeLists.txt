@@ -43,6 +43,7 @@ add_library(tensorforge
   src/safetensors.cpp
   src/sampler.cpp
   src/sched/latency_model.cpp
+  src/sched/linear_profile.cpp
   src/sched/planner.cpp
   src/sched/simulator.cpp
   src/tensor.cpp
@@ -63,7 +64,7 @@ if(TENSORFORGE_CUDA)
   target_link_libraries(tensorforge PRIVATE CUDA::cudart_static CUDA::cublas)
 endif()
 
-foreach(app bench generate simulate)
+foreach(app bench generate profile simulate)
   add_executable(tensorforge-${app} apps/${app}.cpp)
   target_link_libraries(tensorforge-${app} PRIVATE tensorforge)
   tensorforge_set_flags(tensorforge-${app})

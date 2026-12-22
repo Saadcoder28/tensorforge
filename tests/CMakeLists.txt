@@ -19,6 +19,7 @@ add_executable(tensorforge_tests
   kernels_reference_test.cpp
   kernels_test.cpp
   kv_cache_test.cpp
+  linear_profile_test.cpp
   llama_test.cpp
   model_reference_test.cpp
   planner_test.cpp
@@ -52,8 +53,17 @@ add_test(NAME cli_rejects_unknown_option COMMAND tensorforge-generate --bogus)
 set_tests_properties(cli_rejects_unknown_option PROPERTIES
   PASS_REGULAR_EXPRESSION "error: unknown option --bogus")
 add_test(NAME cli_simulates COMMAND tensorforge-simulate --requests 20 --seeds 1)
-set_tests_properties(cli_simulates PROPERTIES PASS_REGULAR_EXPRESSION "oracle,9.0")
+set_tests_properties(cli_simulates PROPERTIES PASS_REGULAR_EXPRESSION "oracle,9,")
 add_test(NAME cli_benchmarks
   COMMAND tensorforge-bench --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
           --prompt-tokens 20 --new-tokens 5 --max-concurrency 4)
 set_tests_properties(cli_benchmarks PROPERTIES PASS_REGULAR_EXPRESSION "\n4,")
+add_test(NAME cli_profiles
+  COMMAND tensorforge-profile --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
+          --max-rows 64 --rounds 1 --kernels tiled)
+set_tests_properties(cli_profiles PROPERTIES PASS_REGULAR_EXPRESSION "\ntiled,[0-9]+,[0-9]+")
+add_test(NAME cli_simulates_a_measured_profile
+  COMMAND tensorforge-simulate --requests 20 --seeds 1 --rates 0.5
+          --profile-file ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/linear_profile.csv)
+set_tests_properties(cli_simulates_a_measured_profile PROPERTIES
+  PASS_REGULAR_EXPRESSION "oracle,0.5,")

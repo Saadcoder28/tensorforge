@@ -1,19 +1,24 @@
 // Compares scheduling policies in simulation. See --help.
 //
 // The built-in latency profiles are invented. They test the scheduler's logic and show how a result
-// would look; they say nothing about real hardware until measured tables replace them.
+// would look; they say nothing about real hardware. --profile-file reads measured timings.
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
 
 #include "tensorforge/error.h"
+#include "tensorforge/sched/linear_profile.h"
 #include "tensorforge/sched/simulator.h"
 #include "tensorforge/thread_pool.h"
 
@@ -28,6 +33,11 @@ constexpr const char* kUsage = R"(Usage: tensorforge-simulate [options]
                    dips:    as stepped, but batches off the 64-row grid also cost 5 ms more, so
                             a larger batch can be faster than a smaller one
                    smooth:  one kernel without steps, where no policy should gain from them
+  --profile-file F Use timings measured by tensorforge-profile instead. They cover matrix products
+                   only, so the gain from choosing kernels comes out too high
+  --rates A,B,...  Requests per second. Default 4,5,6,6.5,7,7.5,8,9
+  --ttft-target X  Seconds to the first token. Default 1
+  --itl-target X   Mean seconds per token after it. Default 0.03
   --requests N     Requests per run. Default 600
   --seeds N        Workloads per rate. Default 5
   --noise X        Spread of iteration times. Default 0.03
@@ -120,8 +130,30 @@ T parse_value(std::string_view option, const std::string& text) {
   return value;
 }
 
+std::vector<double> parse_list(std::string_view option, const std::string& text) {
+  std::vector<double> values;
+  for (std::size_t begin = 0; begin <= text.size();) {
+    const std::size_t end = std::min(text.find(',', begin), text.size());
+    values.push_back(parse_value<double>(option, text.substr(begin, end - begin)));
+    check(values.back() > 0, std::string(option) + ": values must be positive");
+    begin = end + 1;
+  }
+  return values;
+}
+
+LatencyTable read_table(const std::string& path) {
+  std::ifstream file(path);
+  check(file.good(), "cannot open " + path);
+  const std::string text{std::istreambuf_iterator<char>(file), {}};
+  return linear_latency_table(timings_from_csv(text));
+}
+
 int run(int argc, char** argv) {
   std::string profile_name = "stepped";
+  std::string profile_file;
+  std::vector<double> rates = {4, 5, 6, 6.5, 7, 7.5, 8, 9};
+  double first_token_target = 1.0;
+  double token_target = 0.03;
   std::int64_t requests = 600;
   int seeds = 5;
   double noise = 0.03;
@@ -135,6 +167,14 @@ int run(int argc, char** argv) {
     const std::string value = argv[++i];
     if (option == "--profile") {
       profile_name = value;
+    } else if (option == "--profile-file") {
+      profile_file = value;
+    } else if (option == "--rates") {
+      rates = parse_list(option, value);
+    } else if (option == "--ttft-target") {
+      first_token_target = parse_value<double>(option, value);
+    } else if (option == "--itl-target") {
+      token_target = parse_value<double>(option, value);
     } else if (option == "--requests") {
       requests = parse_value<std::int64_t>(option, value);
     } else if (option == "--seeds") {
@@ -146,27 +186,34 @@ int run(int argc, char** argv) {
     }
   }
 
-  // The planner's table samples the profile the way a benchmark run would: around every multiple
-  // of 64 rows, where steps show, and at the small sizes that decoding alone produces.
-  const Profile profile = make_profile(profile_name);
-  std::vector<std::int64_t> rows = {1, 2, 4, 8, 16, 32, 48, 63};
-  for (std::int64_t edge = 64; edge <= 2048; edge += 64) {
-    rows.push_back(edge);
-    rows.push_back(edge + 1);
-  }
+  // A measured table stands for the truth, too: between its points it interpolates.
+  std::optional<LatencyTable> measured;
+  if (!profile_file.empty()) measured = read_table(profile_file);
+  const Profile profile = measured
+                              ? Profile{{measured->kernels().begin(), measured->kernels().end()},
+                                        [&](std::size_t kernel, const Load& load) {
+                                          return measured->seconds(kernel, load);
+                                        }}
+                              : make_profile(profile_name);
+  // The planner's table samples an invented profile the way tensorforge-profile would.
+  const std::vector<std::int64_t> rows =
+      measured ? std::vector(measured->candidate_rows().begin(), measured->candidate_rows().end())
+               : profile_rows(2049);
   const std::vector<std::int64_t> context = {0, 25'000, 50'000, 100'000};
   const LatencyTable table(profile.kernels, rows, context, profile.seconds);
   const LatencyTable monotone = table.running_maximum();
   const LinearModel linear(table, context);
   // Every row count is measured, and the noise is known too.
-  std::vector<std::int64_t> every_row(2048);
+  std::vector<std::int64_t> every_row(static_cast<std::size_t>(rows.back()));
   for (std::size_t i = 0; i < every_row.size(); ++i) {
     every_row[i] = static_cast<std::int64_t>(i) + 1;
   }
   const LatencyTable exact(profile.kernels, every_row, context, profile.seconds);
 
-  SimulationOptions base{
-      .cache_tokens = 60'000, .first_token_target = 1.0, .token_target = 0.03, .noise = noise};
+  SimulationOptions base{.cache_tokens = 60'000,
+                         .first_token_target = first_token_target,
+                         .token_target = token_target,
+                         .noise = noise};
   std::vector<Contender> contenders;
   const auto add = [&](std::string name, Policy policy, const LatencyModel& chunk,
                        const LatencyModel& kernel, bool reveal = false) {
@@ -194,7 +241,6 @@ int run(int argc, char** argv) {
   add("joint", {}, table, table);
   add("oracle", {}, exact, exact, /*reveal=*/true);
 
-  const std::vector<double> rates = {4, 5, 6, 6.5, 7, 7.5, 8, 9};
   std::vector<SimulationResult> results(rates.size() * contenders.size());
   ThreadPool pool;
   pool.parallel_for(
@@ -212,15 +258,16 @@ int run(int argc, char** argv) {
     const std::size_t policy = i % contenders.size();
     const SimulationResult& r = results[i];
     if (i < contenders.size() || r.goodput > results[best[policy]].goodput) best[policy] = i;
-    std::printf("%s,%.1f,%.3f,%.1f,%.1f,%.2f,%.2f,%.4f\n", contenders[policy].name.c_str(),
+    std::printf("%s,%g,%.3f,%.1f,%.1f,%.2f,%.2f,%.4f\n", contenders[policy].name.c_str(),
                 rates[i / contenders.size()], r.goodput, 1e3 * r.first_token.p50,
                 1e3 * r.first_token.p99, 1e3 * r.token_interval.p50, 1e3 * r.token_interval.p99,
                 r.mean_prediction_error);
   }
-  std::fprintf(stderr, "best goodput over all rates, invented profile \"%s\"\n",
-               profile_name.c_str());
+  std::fprintf(stderr, "best goodput over all rates, %s profile \"%s\"\n",
+               measured ? "measured" : "invented",
+               (measured ? profile_file : profile_name).c_str());
   for (std::size_t policy = 0; policy < contenders.size(); ++policy) {
-    std::fprintf(stderr, "  %-18s %6.3f requests/s at rate %.1f\n", contenders[policy].name.c_str(),
+    std::fprintf(stderr, "  %-18s %6.3f requests/s at rate %g\n", contenders[policy].name.c_str(),
                  results[best[policy]].goodput, rates[best[policy] / contenders.size()]);
   }
   return 0;
