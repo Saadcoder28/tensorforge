@@ -16,6 +16,7 @@ class CpuBackend final : public Backend {
   Tensor allocate(DType dtype, Shape shape) override;
   std::span<const std::string_view> variants(Op op) const override;
   bool supports_bf16_weights() const override { return true; }
+  bool supports_quantized_weights() const override { return true; }
   int threads() const { return pool_.size(); }
 
  private:
@@ -26,6 +27,10 @@ class CpuBackend final : public Backend {
   void run_scatter_rows(const Tensor& source, std::span<const std::int32_t> rows,
                         const Tensor& destination) override;
   void run_linear(const Tensor& x, const Tensor& weight, const Tensor& out) override;
+  void run_gather_quantized(const QuantizedMatrix& source, std::span<const std::int32_t> rows,
+                            const Tensor& out) override;
+  void run_linear_quantized(const Tensor& x, const QuantizedMatrix& weight,
+                            const Tensor& out) override;
   void run_rms_norm(const Tensor& x, const Tensor& weight, float eps, const Tensor& out) override;
   void run_apply_rope(const Tensor& x, const Tensor& cos, const Tensor& sin,
                       std::span<const std::int32_t> positions) override;

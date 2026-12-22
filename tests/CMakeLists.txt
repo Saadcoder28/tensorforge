@@ -25,6 +25,7 @@ add_executable(tensorforge_tests
   model_reference_test.cpp
   planner_test.cpp
   prefix_cache_test.cpp
+  quantize_test.cpp
   safetensors_test.cpp
   sampler_test.cpp
   server_api_test.cpp
@@ -84,6 +85,10 @@ add_test(NAME cli_profiles
   COMMAND tensorforge-profile --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
           --max-rows 64 --rounds 1 --kernels tiled)
 set_tests_properties(cli_profiles PROPERTIES PASS_REGULAR_EXPRESSION "\ntiled,[0-9]+,[0-9]+")
+add_test(NAME cli_measures_perplexity
+  COMMAND tensorforge-perplexity --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
+          --file ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt --window 32 --max-tokens 100)
+set_tests_properties(cli_measures_perplexity PROPERTIES PASS_REGULAR_EXPRESSION "\nint4,[0-9.]+,93,")
 add_test(NAME cli_profiles_attention
   COMMAND tensorforge-profile --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
           --op attention --rows 1,4 --rounds 1)

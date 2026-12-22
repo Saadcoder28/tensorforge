@@ -14,6 +14,8 @@ std::size_t dtype_size(DType dtype) {
     case DType::kF16:
     case DType::kBF16:
       return 2;
+    case DType::kU8:
+      return 1;
   }
   throw Error("dtype_size: unknown dtype");
 }
@@ -28,6 +30,8 @@ const char* dtype_name(DType dtype) {
       return "BF16";
     case DType::kI32:
       return "I32";
+    case DType::kU8:
+      return "U8";
   }
   return "unknown";
 }

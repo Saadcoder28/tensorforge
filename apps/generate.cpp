@@ -33,7 +33,8 @@ constexpr const char* kUsage = R"(Usage: tensorforge-generate --model DIR --prom
   --prefill-chunk N     Prompt tokens per forward pass. Default 0 (all at once)
   --device NAME         cpu (default) or cuda
   --threads N           For the cpu device. Default 0 (one per hardware thread)
-  --weights FORMAT      compact (default) keeps BF16 matrices as they are, f32 widens them
+  --weights FORMAT      compact (default) keeps BF16 matrices as they are, f32 widens them,
+                        int8 and int4 quantize them while loading
   --ignore-eos          Keep going after an end-of-sequence token
   --profile             Print the time spent in each operation
 )";
@@ -104,9 +105,7 @@ Arguments parse_arguments(int argc, char** argv) {
     } else if (option == "--threads") {
       arguments.threads = parse_integer<int>(option, value());
     } else if (option == "--weights") {
-      const std::string name = value();
-      check(name == "compact" || name == "f32", "--weights must be compact or f32");
-      arguments.weights = name == "f32" ? WeightFormat::kF32 : WeightFormat::kCompact;
+      arguments.weights = parse_weight_format(value());
     } else if (option == "--ignore-eos") {
       arguments.generation.ignore_eos = true;
     } else if (option == "--profile") {

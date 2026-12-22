@@ -146,3 +146,12 @@ def test_errors(llm):
     with pytest.raises(tensorforge.Error):
         llm.generate(["good", ""], max_tokens=5)
     assert len(llm.generate(["good"], max_tokens=5, ignore_eos=True)[0].tokens) == 5
+
+
+def test_quantized_weights():
+    prompt = [5, 6, 7]
+    for weights in ("int8", "int4"):
+        llm = tensorforge.LLM(FIXTURE, threads=1, cache_tokens=256, weights=weights)
+        assert len(llm.generate([prompt], max_tokens=4, ignore_eos=True)[0].tokens) == 4
+    with pytest.raises(tensorforge.Error, match="weight format"):
+        tensorforge.LLM(FIXTURE, weights="int2")

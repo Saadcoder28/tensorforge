@@ -124,6 +124,21 @@ ahead helps. And a prompt uses each weight many times, so a block of them is wid
 reused. FP16 has more precision and far less range (largest value 65,504), and its subnormals need
 care.
 
+**INT8 and INT4.** Quantization stores `weight = code * scale` with a small integer code. One scale for a
+whole matrix would have to fit its largest weight and waste the codes on everything else, so every 32
+neighbours in a row share one. A scale takes 16 bits, half a bit per weight.
+
+- The error of rounding is at most half a step, and a step is the largest weight of the group divided
+  by 127 or 8. That is about 0.5 percent of a typical weight for INT8 and 8 percent for INT4, which
+  is why INT8 is nearly free and INT4 is not.
+- INT4 tries a few scales per group and keeps the one with the smallest squared error. A smaller scale
+  clips the largest weight but represents the other 31 more finely.
+- Only weights are quantized. Activations and arithmetic stay F32: the kernel turns codes into floats in
+  registers. With INT4 a group has only 16 possible weights, and an AVX-512 register holds 16 floats,
+  so one multiplication scales all of them and a permutation looks them up.
+- Prompts gain nothing. They reuse each weight, so arithmetic limits them, not memory. A tile is
+  dequantized once and then runs through the F32 kernel.
+
 ## 10. Tokenizer
 
 Byte-level BPE starts from bytes and repeatedly joins the adjacent pair learned earliest. Text is

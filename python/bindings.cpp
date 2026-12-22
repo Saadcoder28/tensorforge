@@ -39,10 +39,11 @@ struct Progress {
 // iterations, and each iteration advances the requests of all of them.
 struct Runtime {
   Runtime(const std::filesystem::path& directory, const std::string& device, int threads,
-          std::int64_t cache_tokens, std::int64_t max_running, bool prefix_cache)
+          std::int64_t cache_tokens, std::int64_t max_running, bool prefix_cache,
+          const std::string& weights)
       : backend(make_backend(device, threads)),
         tokenizer(directory / "tokenizer.json"),
-        model(LlamaModel::load(directory, *backend)),
+        model(LlamaModel::load(directory, *backend, parse_weight_format(weights))),
         // A fixed token budget never consults the predictions, so their values do not matter.
         latency({std::string(backend->variants(Op::kLinear).front())}, {1, 2}, {0, 1},
                 [](std::size_t, const sched::Load&) { return 1.0; }),
@@ -173,9 +174,10 @@ GenerationOptions make_options(std::int64_t max_tokens, float temperature, std::
 class LLM {
  public:
   LLM(const std::filesystem::path& directory, const std::string& device, int threads,
-      std::int64_t cache_tokens, std::int64_t max_running, bool prefix_cache)
+      std::int64_t cache_tokens, std::int64_t max_running, bool prefix_cache,
+      const std::string& weights)
       : runtime_(std::make_shared<Runtime>(directory, device, threads, cache_tokens, max_running,
-                                           prefix_cache)) {}
+                                           prefix_cache, weights)) {}
 
   std::vector<TokenId> encode(const std::string& text) const {
     return runtime_->tokenizer.encode(text, ControlTokens::kAsText);
@@ -268,7 +270,7 @@ PYBIND11_MODULE(_core, module) {
 
   py::class_<LLM>(module, "LLM")
       .def(py::init<const std::filesystem::path&, const std::string&, int, std::int64_t,
-                    std::int64_t, bool>())
+                    std::int64_t, bool, const std::string&>())
       .def("encode", &LLM::encode)
       .def("decode", &LLM::decode)
       .def("chat_prompt", &LLM::chat_prompt)

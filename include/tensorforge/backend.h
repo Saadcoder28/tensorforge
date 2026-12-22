@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "tensorforge/attention_batch.h"
+#include "tensorforge/quantize.h"
 #include "tensorforge/tensor.h"
 
 namespace tensorforge {
@@ -67,13 +68,22 @@ class Backend {
   // all other tensors are F32.
   virtual bool supports_bf16_weights() const { return false; }
 
+  // Whether the overloads for a QuantizedMatrix work.
+  virtual bool supports_quantized_weights() const { return false; }
+
+  // Copies codes and scales to the device.
+  QuantizedMatrix upload(const QuantizedMatrix& host);
+
   // out[i] = source[rows[i]]. Token embedding is this operation on the embedding table.
   void gather_rows(const Tensor& source, std::span<const std::int32_t> rows, const Tensor& out);
+  void gather_rows(const QuantizedMatrix& source, std::span<const std::int32_t> rows,
+                   const Tensor& out);
   // destination[rows[i]] = source[i]. The rows must be distinct.
   void scatter_rows(const Tensor& source, std::span<const std::int32_t> rows,
                     const Tensor& destination);
   // out[rows, out_dim] = x[rows, in_dim] * transpose(weight[out_dim, in_dim])
   void linear(const Tensor& x, const Tensor& weight, const Tensor& out);
+  void linear(const Tensor& x, const QuantizedMatrix& weight, const Tensor& out);
   // x and out: [rows, dim]
   void rms_norm(const Tensor& x, const Tensor& weight, float eps, const Tensor& out);
   // Rotates x[rows, heads, head_dim] in place, row i by the angles of positions[i].
@@ -101,6 +111,11 @@ class Backend {
   virtual void run_scatter_rows(const Tensor& source, std::span<const std::int32_t> rows,
                                 const Tensor& destination) = 0;
   virtual void run_linear(const Tensor& x, const Tensor& weight, const Tensor& out) = 0;
+  // Only called if supports_quantized_weights().
+  virtual void run_gather_quantized(const QuantizedMatrix& source,
+                                    std::span<const std::int32_t> rows, const Tensor& out);
+  virtual void run_linear_quantized(const Tensor& x, const QuantizedMatrix& weight,
+                                    const Tensor& out);
   virtual void run_rms_norm(const Tensor& x, const Tensor& weight, float eps,
                             const Tensor& out) = 0;
   virtual void run_apply_rope(const Tensor& x, const Tensor& cos, const Tensor& sin,

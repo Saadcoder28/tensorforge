@@ -19,6 +19,14 @@ void check_weights(const Tensor& tensor, const Backend& backend, const char* wha
   }
 }
 
+void check_quantized(const QuantizedMatrix& matrix, const Backend& backend, const char* what) {
+  check(backend.supports_quantized_weights(),
+        std::string(what) + ": this backend has no kernels for quantized weights");
+  check(matrix.codes.defined() && matrix.codes.device() == backend.device() &&
+            matrix.scales.defined() && matrix.scales.device() == backend.device(),
+        std::string(what) + ": tensor on another device");
+}
+
 void check_shape(const Tensor& tensor, const Shape& expected, const char* what) {
   check(tensor.shape() == expected, std::string(what) + ": expected shape " + to_string(expected) +
                                         ", got " + to_string(tensor.shape()));
@@ -113,6 +121,10 @@ Tensor Backend::upload(const Tensor& host) {
   return destination;
 }
 
+QuantizedMatrix Backend::upload(const QuantizedMatrix& host) {
+  return {host.bits, host.rows, host.columns, upload(host.codes), upload(host.scales)};
+}
+
 void Backend::gather_rows(const Tensor& source, std::span<const std::int32_t> rows,
                           const Tensor& out) {
   check_weights(source, *this, "gather_rows source");
@@ -122,6 +134,16 @@ void Backend::gather_rows(const Tensor& source, std::span<const std::int32_t> ro
   check_rows(rows, source.dim(0), "gather_rows");
   observe(Op::kGatherRows, out.dim(0), row_width(source), 0,
           [&] { run_gather_rows(source, rows, out); });
+}
+
+void Backend::gather_rows(const QuantizedMatrix& source, std::span<const std::int32_t> rows,
+                          const Tensor& out) {
+  check_quantized(source, *this, "gather_rows source");
+  check_f32(out, device(), "gather_rows out");
+  check_shape(out, {static_cast<std::int64_t>(rows.size()), source.columns}, "gather_rows out");
+  check_rows(rows, source.rows, "gather_rows");
+  observe(Op::kGatherRows, out.dim(0), source.columns, 0,
+          [&] { run_gather_quantized(source, rows, out); });
 }
 
 void Backend::scatter_rows(const Tensor& source, std::span<const std::int32_t> rows,
@@ -143,6 +165,25 @@ void Backend::linear(const Tensor& x, const Tensor& weight, const Tensor& out) {
   check_shape(weight, {weight.dim(0), x.dim(1)}, "linear weight");
   check_shape(out, {x.dim(0), weight.dim(0)}, "linear out");
   observe(Op::kLinear, x.dim(0), weight.dim(0), 0, [&] { run_linear(x, weight, out); });
+}
+
+void Backend::linear(const Tensor& x, const QuantizedMatrix& weight, const Tensor& out) {
+  check_f32(x, device(), "linear x");
+  check_quantized(weight, *this, "linear weight");
+  check_f32(out, device(), "linear out");
+  check(x.rank() == 2, "linear: x must have two dimensions");
+  check_shape(x, {x.dim(0), weight.columns}, "linear x");
+  check_shape(out, {x.dim(0), weight.rows}, "linear out");
+  observe(Op::kLinear, x.dim(0), weight.rows, 0, [&] { run_linear_quantized(x, weight, out); });
+}
+
+void Backend::run_gather_quantized(const QuantizedMatrix&, std::span<const std::int32_t>,
+                                   const Tensor&) {
+  throw Error("gather_rows: no kernel for quantized weights");
+}
+
+void Backend::run_linear_quantized(const Tensor&, const QuantizedMatrix&, const Tensor&) {
+  throw Error("linear: no kernel for quantized weights");
 }
 
 void Backend::rms_norm(const Tensor& x, const Tensor& weight, float eps, const Tensor& out) {

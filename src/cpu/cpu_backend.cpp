@@ -84,6 +84,25 @@ void CpuBackend::run_linear(const Tensor& x, const Tensor& weight, const Tensor&
   });
 }
 
+void CpuBackend::run_gather_quantized(const QuantizedMatrix& source,
+                                      std::span<const std::int32_t> rows, const Tensor& out) {
+  float* row = data(out);
+  for (std::int32_t index : rows) {
+    dequantize_rows(source, index, 1, row);
+    row += source.columns;
+  }
+}
+
+void CpuBackend::run_linear_quantized(const Tensor& x, const QuantizedMatrix& weight,
+                                      const Tensor& out) {
+  if (selected_variant(Op::kLinear) == "reference") {
+    const Tensor plain = dequantize(weight);
+    linear_reference(data(x), data(plain), data(out), x.dim(0), x.dim(1), weight.rows);
+  } else {
+    linear_quantized(data(x), weight, data(out), x.dim(0), pool_);
+  }
+}
+
 void CpuBackend::run_rms_norm(const Tensor& x, const Tensor& weight, float eps, const Tensor& out) {
   cpu::rms_norm(data(x), data(weight), data(out), x.dim(0), x.dim(1), eps);
 }
