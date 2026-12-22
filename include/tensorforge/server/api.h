@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "tensorforge/generator.h"
@@ -17,6 +18,7 @@ enum class Endpoint : std::uint8_t { kCompletions, kChatCompletions };
 struct CompletionRequest {
   std::vector<TokenId> prompt;
   GenerationOptions options;
+  std::vector<std::string> stop;  // The answer ends before the first of these texts.
   bool stream = false;
   bool include_usage = false;  // Ends a stream with a chunk that holds the token counts.
 };
@@ -31,6 +33,24 @@ struct RequestDefaults {
 CompletionRequest parse_completion_request(Endpoint endpoint, std::string_view body,
                                            const Tokenizer& tokenizer,
                                            const RequestDefaults& defaults);
+
+// Cuts a text that arrives in pieces before the first stop string. Text that may turn out to be the
+// beginning of a stop string is held back, so that a stream never shows part of one.
+class StopMatcher {
+ public:
+  explicit StopMatcher(std::vector<std::string> stops) : stops_(std::move(stops)) {}
+
+  // Returns the text that is safe to send now. Nothing more comes after a stop string was found.
+  std::string push(std::string_view text);
+  // Returns the text that was held back, when no more will come.
+  std::string finish();
+  bool stopped() const { return stopped_; }
+
+ private:
+  std::vector<std::string> stops_;
+  std::string held_;
+  bool stopped_ = false;
+};
 
 // What all parts of one response have in common.
 struct ResponseInfo {

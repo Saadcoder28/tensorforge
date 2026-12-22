@@ -167,8 +167,8 @@ OpenAI's client libraries work too, with `http://127.0.0.1:8080/v1` as the base 
 | `GET /v1/models`, `/health`, `/metrics` | Metrics are in the Prometheus text format |
 
 Supported parameters are `max_tokens`, `max_completion_tokens` (chats), `temperature`, `top_p`, `seed`,
-`stream` and `stream_options.include_usage`, plus `top_k` and `ignore_eos` as extensions. Stop strings,
-log probabilities, penalties, tools and several choices are not implemented, and requests that use them
+`stop`, `stream` and `stream_options.include_usage`, plus `top_k` and `ignore_eos` as extensions. Log
+probabilities, penalties, tools and several choices are not implemented, and requests that use them
 get status 400.
 
 The server has no authentication and no TLS. Put a proxy in front before listening on a network. With
@@ -430,7 +430,7 @@ build/release/tensorforge-simulate --profile stepped
 3. **CUDA backend.** In progress. All operations are written and await their first GPU run. Next
    is tuning against cuBLAS and PyTorch.
 4. **Serving.** Done on the CPU: continuous batching, the paged KV cache, the prefix cache and an
-   OpenAI-compatible streaming server with a load generator. Next are stop strings.
+   OpenAI-compatible streaming server with a load generator.
 5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.
 6. **Extensions.** Triton kernels, Python bindings, INT8 and INT4, speculative decoding, and
    multi-GPU execution.

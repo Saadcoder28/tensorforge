@@ -357,7 +357,7 @@ whether a queue builds up. Conclusions about schedulers will need far more reque
 18. Two identical prompts arrive at the same moment. Does the second one benefit? Should it?
 19. Why evict leaves of the prefix tree and never inner nodes?
 20. One client reads its stream very slowly. What fills up, in which order, and what bounds it?
-21. Why does the server refuse the `stop` parameter instead of ignoring it?
+21. Why does the server refuse the `logprobs` parameter instead of ignoring it?
 22. When is tiled attention slower than one row at a time? How would you find the crossover?
 23. Tokens per second went up and goodput went to zero. Explain it to a product manager.
 

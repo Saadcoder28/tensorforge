@@ -177,6 +177,68 @@ TEST_F(ServerTest, CompletesLikeTheGenerator) {
   EXPECT_EQ(json.at("usage").at("completion_tokens").as_int(), 12);
 }
 
+TEST_F(ServerTest, EndsAtAStopString) {
+  ServerOptions slow = options();
+  slow.engine.on_iteration = [](const IterationRecord&) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  };
+  // The fast engine gets ahead of the connection, and the slow one shows that it stops early.
+  const auto fast_server = start(options());
+  const auto slow_server = start(slow);
+  const std::string full = expected_text("Hello world", 100);
+  // An early ASCII character, because escapes and split characters are not the point here.
+  std::size_t at = 5;
+  while (at < full.size() && (full[at] <= ' ' || full[at] > '~')) ++at;
+  ASSERT_LT(at, full.size());
+  const std::string stop(1, full[at]);
+  const std::string expected = full.substr(0, full.find(stop));
+  std::int64_t tokens = 1;
+  while (expected_text("Hello world", tokens).find(stop) == std::string::npos) ++tokens;
+  ASSERT_LT(tokens, 30);
+
+  const std::string request =
+      R"("prompt":"Hello world","max_tokens":100,"temperature":0,"ignore_eos":true,"stop":)" +
+      json::quote(stop) + "}";
+  for (const Server* server : {fast_server.get(), slow_server.get()}) {
+    const json::Value json = json::parse(body(post(*server, "/v1/completions", "{" + request)));
+    const json::Value& choice = json.at("choices").as_array()[0];
+    EXPECT_EQ(choice.at("text").as_string(), expected);
+    EXPECT_EQ(choice.at("finish_reason").as_string(), "stop");
+    EXPECT_EQ(json.at("usage").at("completion_tokens").as_int(), tokens);
+
+    std::string streamed;
+    const std::vector<std::string> parts =
+        events(post(*server, "/v1/completions", R"({"stream":true,)" + request));
+    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
+      streamed += json::parse(parts[i]).at("choices").as_array()[0].at("text").as_string();
+    }
+    EXPECT_EQ(streamed, expected);
+    EXPECT_EQ(parts.back(), "[DONE]");
+    EXPECT_EQ(metric(*server, "requests_completed_total"), 2);
+    wait_until_idle(*server);
+  }
+  EXPECT_LT(metric(*slow_server, "iterations_total"), 120);  // Of 200 for two full answers.
+}
+
+TEST_F(ServerTest, SendsTheBeginningOfAStopStringThatNeverCompletes) {
+  const auto server = start(options());
+  // An answer that ends in an ASCII character, which then begins the stop string.
+  std::int64_t tokens = 5;
+  std::string full = expected_text("Hello world", tokens);
+  while (full.empty() || full.back() <= ' ' || full.back() > '~') {
+    ASSERT_LT(tokens, 60);
+    full = expected_text("Hello world", ++tokens);
+  }
+  const std::string response =
+      post(*server, "/v1/completions",
+           R"({"prompt":"Hello world","temperature":0,"ignore_eos":true,"max_tokens":)" +
+               std::to_string(tokens) +
+               ",\"stop\":" + json::quote(full.back() + std::string(" more")) + "}");
+  const json::Value json = json::parse(body(response));
+  EXPECT_EQ(json.at("choices").as_array()[0].at("text").as_string(), full);
+  EXPECT_EQ(json.at("choices").as_array()[0].at("finish_reason").as_string(), "length");
+}
+
 // Many clients at once, and the text of each stream adds up to what it would get alone.
 TEST_F(ServerTest, StreamsToManyClients) {
   const auto server = start(options());
