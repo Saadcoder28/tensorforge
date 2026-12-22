@@ -26,6 +26,9 @@ add_executable(tensorforge_tests
   prefix_cache_test.cpp
   safetensors_test.cpp
   sampler_test.cpp
+  server_api_test.cpp
+  server_http_test.cpp
+  server_test.cpp
   simulator_test.cpp
   tensor_test.cpp
   thread_pool_test.cpp
@@ -61,6 +64,11 @@ add_test(NAME cli_rejects_unknown_device
           --device toaster)
 set_tests_properties(cli_rejects_unknown_device PROPERTIES
   PASS_REGULAR_EXPRESSION "error: unknown device toaster")
+add_test(NAME cli_serve_rejects_a_bad_address
+  COMMAND tensorforge-serve --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
+          --address nowhere)
+set_tests_properties(cli_serve_rejects_a_bad_address PROPERTIES
+  PASS_REGULAR_EXPRESSION "error: server: not an IPv4 address: nowhere")
 add_test(NAME cli_simulates COMMAND tensorforge-simulate --requests 20 --seeds 1)
 set_tests_properties(cli_simulates PROPERTIES PASS_REGULAR_EXPRESSION "oracle,9,")
 add_test(NAME cli_benchmarks
