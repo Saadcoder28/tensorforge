@@ -15,6 +15,8 @@ fragment. The engine must also decide what happens when cache memory runs out.
 - Reserve the longest possible output when a request is admitted. A running request can then never
   run out of cache, so the engine needs no preemption yet.
 - Give each block exactly one owner. Prefix sharing will need reference counts.
+  ([ADR 0003](0003-prefix-cache.md)
+  added them.)
 
 ## Consequences
 

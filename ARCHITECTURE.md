@@ -69,7 +69,13 @@ what it shares a batch with. The tests check that against running every request 
 `KvBlockPool` allocates all cache memory once and cuts it into blocks of a fixed number of positions,
 each covering every layer. `SequenceCache` holds the blocks of one sequence and returns them when it
 is truncated or destroyed. Fixed-size blocks cannot fragment the pool, and a sequence wastes less
-than one block. Blocks are not shared between sequences yet.
+than one block.
+
+`PrefixCache` lets sequences share blocks. It keeps the full blocks of finished prompts and answers in a
+tree keyed by their tokens, and blocks are reference counted. On admission a request adopts the blocks
+of its longest known prefix and starts prefilling after them. Only full blocks are shared and those are
+never written again. When memory runs short, prefixes that no request uses are evicted, least recently
+used first. See [ADR 0003](docs/adr/0003-prefix-cache.md).
 
 ## Ownership and threads
 
@@ -87,7 +93,7 @@ implemented, because ignoring one would produce plausible but wrong text.
 
 ## Limits today
 
-- No server, no prefix sharing between sequences, and no preemption: admission reserves cache for the
+- No server and no preemption: admission reserves cache for the
   longest possible output.
 - Llama-architecture checkpoints in a single safetensors file. No RoPE scaling, no biases.
 - F32 arithmetic only. The CUDA backend is untested on hardware. BF16 and F16 weights are widened when loaded.

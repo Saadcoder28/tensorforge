@@ -40,6 +40,7 @@ add_library(tensorforge
   src/llama.cpp
   src/make_backend.cpp
   src/model_config.cpp
+  src/prefix_cache.cpp
   src/safetensors.cpp
   src/sampler.cpp
   src/sched/latency_model.cpp

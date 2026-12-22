@@ -29,6 +29,7 @@ struct GenerationResult {
   std::chrono::duration<double> time_to_first_token{};
   std::chrono::duration<double> decode_time{};  // From the first token to the end.
   std::int64_t decode_steps = 0;                // Forward passes inside decode_time.
+  std::int64_t cached_prompt_tokens = 0;        // Prompt tokens that did not need to run.
 };
 
 // Called with each token as soon as it is known. Return false to cancel.

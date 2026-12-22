@@ -37,6 +37,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | CPU kernels | Tested | Tiled SIMD linear layers, softmax, RMSNorm, RoPE, grouped-query attention, gated SiLU |
 | Model execution | Tested | Llama forward pass over batches that mix prefill and decoding, paged KV cache |
 | Continuous batching | Tested | Admission control, backpressure, cancellation and per-request streaming |
+| Prefix cache | Tested | Requests that start with the same tokens share cache blocks. Least recently used prefixes are evicted. |
 | Generation | Tested | Greedy, temperature, top-k and top-p sampling, reproducible seeds, streaming, cancellation |
 | Checkpoint loading | Tested | Memory-mapped safetensors in F32, F16 and BF16 |
 | Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
@@ -45,7 +46,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Not yet run on a GPU.** See [docs/gpu.md](docs/gpu.md) |
 | Kernel profiler | Tested on the CPU | Times every kernel on a model's matrix shapes and feeds the simulator |
 | Tiled prefill attention, Triton kernels | Planned | |
-| Prefix cache, server, Python bindings | Planned | |
+| Server, Python bindings | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
 
 "Tested" means covered by the automated suite that CI runs on Linux and macOS.
@@ -207,6 +208,8 @@ flowchart TD
   ENG["Engine: continuous batching"] --> MODEL
   ENG --> PLAN["plan_iteration"]
   ENG --> SAM
+  ENG --> PRE["PrefixCache"]
+  PRE --> KV
   MODEL --> KV["KvBlockPool, SequenceCache"]
   MODEL --> BE["Backend: shape checks, kernel selection, timing"]
   BE --> CPU["CpuBackend, ThreadPool, CPU kernels"]
@@ -223,7 +226,8 @@ The main design choices are:
   of tokens for each sequence in a batch.
 - **The cache is paged.** Sequences take fixed-size blocks from one pool, so memory cannot fragment.
   Cache lengths advance only after the last layer, so a failed pass leaves the earlier state intact.
-  [ADR 0002](docs/adr/0002-paged-cache-and-admission.md) explains admission.
+  [ADR 0002](docs/adr/0002-paged-cache-and-admission.md) explains admission, and
+  [ADR 0003](docs/adr/0003-prefix-cache.md) how prefixes are shared.
 - **Weights are reused while they are in cache.** The linear kernel works on 256 KB tiles of weights
   and handles four weight rows at a time with 16-lane vectors.
 - **Files are untrusted input.** Every safetensors size and offset is checked before use, and user
@@ -312,6 +316,18 @@ Same machine and model, median of three runs on 2026-12-22 with 128 random promp
 generated tokens per request, all arriving together. Reproduce with
 `build/release/tensorforge-bench --model models/SmolLM2-135M-Instruct`.
 
+When requests share the start of their prompt, the prefix cache skips that part:
+
+| Concurrent requests | Mean time to first token, nothing shared | 480 of 512 prompt tokens shared |
+|---:|---:|---:|
+| 1 | 1,439 ms | 153 ms |
+| 2 | 2,250 ms | 265 ms |
+| 4 | 4,142 ms | 490 ms |
+
+Same machine and method, 16 generated tokens per request, prefix already cached. This is close to the
+best case. Prompts with little in common gain nothing. Reproduce with `--prompt-tokens 512
+--new-tokens 16 --max-concurrency 4`, with and without `--shared-tokens 480`.
+
 Decoding reads all 540 MB of F32 weights for every token, so memory bandwidth limits it. Prefill
 reuses each weight across the whole prompt, which is why it is faster per token and gains more from
 extra threads. [LEARNING_NOTES.md](LEARNING_NOTES.md) works through the arithmetic.
@@ -344,8 +360,8 @@ build/release/tensorforge-simulate --profile stepped
    workloads.
 3. **CUDA backend.** In progress. All operations are written and await their first GPU run. Next
    are tuning against cuBLAS and PyTorch, and tiled attention for long prompts.
-4. **Serving.** Continuous batching and the paged KV cache are done on the CPU. Next are prefix reuse,
-   the GPU memory pool and an OpenAI-compatible streaming server.
+4. **Serving.** Continuous batching and the paged KV cache are done on the CPU. The prefix cache
+   is done too. Next is an OpenAI-compatible streaming server.
 5. **Experiment.** Joint batch and kernel selection against static policies, with ablations.
 6. **Extensions.** Triton kernels, Python bindings, INT8 and INT4, speculative decoding, and
    multi-GPU execution.

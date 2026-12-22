@@ -17,6 +17,7 @@ KvBlockPool::KvBlockPool(Backend& backend, const ModelConfig& config, std::int64
     layers_.push_back({backend.allocate(DType::kF32, shape), backend.allocate(DType::kF32, shape)});
   }
   // The full capacity is set aside here, so returning a block never allocates and cannot throw.
+  references_.resize(static_cast<std::size_t>(blocks));
   free_.reserve(static_cast<std::size_t>(blocks));
   for (std::int64_t block = blocks; block-- > 0;) free_.push_back(static_cast<std::int32_t>(block));
 }
@@ -29,6 +30,19 @@ std::size_t KvBlockPool::bytes() const {
   std::size_t total = 0;
   for (const Layer& layer : layers_) total += layer.keys.bytes() + layer.values.bytes();
   return total;
+}
+
+std::int32_t KvBlockPool::references(std::int32_t block) const {
+  return references_.at(static_cast<std::size_t>(block));
+}
+
+void KvBlockPool::retain(std::int32_t block) {
+  check(references(block) > 0, "KvBlockPool: cannot share a free block");
+  ++references_[static_cast<std::size_t>(block)];
+}
+
+void KvBlockPool::release(std::int32_t block) noexcept {
+  if (--references_[static_cast<std::size_t>(block)] == 0) free_.push_back(block);
 }
 
 const Tensor& KvBlockPool::keys(std::int64_t layer) const {
@@ -58,6 +72,16 @@ std::int64_t SequenceCache::capacity() const {
   return static_cast<std::int64_t>(blocks_.size()) * pool_->block_tokens();
 }
 
+void SequenceCache::adopt(std::span<const std::int32_t> blocks) {
+  check(blocks_.empty(), "SequenceCache: only an empty cache can adopt blocks");
+  blocks_.reserve(blocks.size());
+  for (std::int32_t block : blocks) {
+    pool_->retain(block);
+    blocks_.push_back(block);
+  }
+  length_ = capacity();
+}
+
 bool SequenceCache::try_reserve(std::int64_t tokens) {
   const std::int64_t missing =
       pool_->blocks_for(tokens) - static_cast<std::int64_t>(blocks_.size());
@@ -66,6 +90,9 @@ bool SequenceCache::try_reserve(std::int64_t tokens) {
   const auto taken = pool_->free_.end() - missing;
   blocks_.insert(blocks_.end(), std::make_reverse_iterator(pool_->free_.end()),
                  std::make_reverse_iterator(taken));
+  for (auto block = taken; block != pool_->free_.end(); ++block) {
+    pool_->references_[static_cast<std::size_t>(*block)] = 1;
+  }
   pool_->free_.erase(taken, pool_->free_.end());
   return true;
 }
@@ -84,13 +111,17 @@ void SequenceCache::advance(std::int64_t positions) {
 
 void SequenceCache::truncate(std::int64_t length) {
   check(length >= 0 && length <= length_, "SequenceCache: cannot truncate to a longer length");
+  if (length < length_ && length % pool_->block_tokens() != 0) {
+    const auto last = static_cast<std::size_t>(length / pool_->block_tokens());
+    check(pool_->references(blocks_[last]) == 1, "SequenceCache: cannot truncate a shared block");
+  }
   length_ = length;
   release_from(static_cast<std::size_t>(pool_->blocks_for(length)));
 }
 
 void SequenceCache::release_from(std::size_t first_block) noexcept {
   while (blocks_.size() > first_block) {
-    pool_->free_.push_back(blocks_.back());
+    pool_->release(blocks_.back());
     blocks_.pop_back();
   }
 }

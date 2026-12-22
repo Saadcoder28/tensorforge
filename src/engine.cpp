@@ -77,6 +77,30 @@ void Engine::apply_cancellations() {
   }
 }
 
+bool Engine::prepare_cache(SequenceCache& cache, std::span<const std::int32_t> prompt,
+                           std::int64_t positions) {
+  if (options_.prefix_cache) {
+    // The last prompt token always runs, because its logits choose the first new token.
+    cache.adopt(prefixes_.match(prompt.first(prompt.size() - 1)));
+    // From here on the adopted blocks are in use, so eviction leaves them alone.
+    const std::int64_t missing = pool_.blocks_for(positions) -
+                                 static_cast<std::int64_t>(cache.blocks().size()) -
+                                 pool_.free_blocks();
+    // Evicting too little would lose prefixes and still not admit the request.
+    if (missing > 0 && prefixes_.evictable_blocks() >= missing) prefixes_.evict(missing);
+  }
+  return cache.try_reserve(positions);
+}
+
+void Engine::remember(const Running& running) {
+  if (!options_.prefix_cache) return;
+  std::vector<std::int32_t> tokens = running.request.prompt;
+  tokens.insert(tokens.end(), running.result.tokens.begin(), running.result.tokens.end());
+  // The newest token has been sampled but is not in the cache.
+  tokens.resize(static_cast<std::size_t>(running.cache.length()));
+  prefixes_.insert(tokens, running.cache.blocks());
+}
+
 void Engine::admit() {
   const std::lock_guard lock(mutex_);
   while (!queue_.empty() && static_cast<std::int64_t>(running_.size()) < options_.max_running) {
@@ -84,19 +108,22 @@ void Engine::admit() {
     // Reserving the longest possible output means that a running request can never be stopped by a
     // full cache. The price is that memory for tokens that are never generated sits idle.
     SequenceCache cache(pool_);
-    if (!cache.try_reserve(
+    if (!prepare_cache(
+            cache, head.request.prompt,
             max_cache_positions(model_.config(), head.request.options,
                                 static_cast<std::int64_t>(head.request.prompt.size())))) {
       return;  // First come, first served: smaller requests do not overtake.
     }
     Sampler sampler(head.request.options.sampling);
+    GenerationResult result;
+    result.cached_prompt_tokens = cache.length();
     running_.push_back({.id = head.id,
                         .request = std::move(head.request),
                         .submitted = head.submitted,
                         .first_token = {},
                         .cache = std::move(cache),
                         .sampler = std::move(sampler),
-                        .result = {}});
+                        .result = std::move(result)});
     queue_.pop_front();
   }
 }
@@ -192,8 +219,11 @@ bool Engine::step() {
 
   for (std::size_t i = 0; i < sampled.size(); ++i) {
     const auto running = sampled[i];
+    // Now the prompt is complete, and requests admitted next can already share it.
+    if (running->result.tokens.empty()) remember(*running);
     const Tensor row = host.slice(static_cast<std::int64_t>(i), 1);
     if (!accept_token(*running, running->sampler.sample(row.host<const float>()))) continue;
+    remember(*running);
     // Give the memory back before the callback, which may be slow or submit more work.
     const EngineRequest request = std::move(running->request);
     const GenerationResult result = std::move(running->result);

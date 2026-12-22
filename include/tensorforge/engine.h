@@ -13,6 +13,7 @@
 #include "tensorforge/generator.h"
 #include "tensorforge/kv_cache.h"
 #include "tensorforge/llama.h"
+#include "tensorforge/prefix_cache.h"
 #include "tensorforge/sched/planner.h"
 
 namespace tensorforge {
@@ -38,7 +39,11 @@ struct EngineOptions {
   std::int64_t block_tokens = 32;
   std::int64_t max_running = 32;
   std::int64_t max_queued = 256;  // submit() refuses more. This is the engine's backpressure.
-  double token_target = 0.05;     // Seconds per token that deadline policies aim for.
+  // Keeps finished prompts and answers in cache memory that is not needed otherwise, and reuses
+  // them for requests that start with the same tokens. The time to first token then shows whether
+  // someone else recently used a prefix, so turn it off if users must not learn that.
+  bool prefix_cache = true;
+  double token_target = 0.05;  // Seconds per token that deadline policies aim for.
   sched::Policy policy = {.chunk = sched::ChunkRule::kFixedBudget,
                           .kernel = sched::KernelRule::kFastest,
                           .padding = false,
@@ -69,6 +74,7 @@ class Engine {
   void run_until_idle();
 
   const KvBlockPool& pool() const { return pool_; }
+  const PrefixCache& prefix_cache() const { return prefixes_; }
 
  private:
   using Clock = std::chrono::steady_clock;
@@ -96,6 +102,12 @@ class Engine {
 
   void apply_cancellations();
   void admit();
+  // Gives `cache` the known prefix of the prompt and room for `positions`, evicting old prefixes if
+  // needed. Returns false if there is not enough memory now.
+  bool prepare_cache(SequenceCache& cache, std::span<const std::int32_t> prompt,
+                     std::int64_t positions);
+  // Makes the full blocks of a sequence available to later requests.
+  void remember(const Running& running);
   sched::QueueState queue_state() const;
   // Handles a sampled token. Returns true if the request is finished.
   bool accept_token(Running& running, std::int32_t token);
@@ -104,6 +116,7 @@ class Engine {
   const sched::LatencyModel& latency_;
   EngineOptions options_;
   KvBlockPool pool_;
+  PrefixCache prefixes_{pool_};
   std::list<Running> running_;  // In admission order.
   std::int64_t iterations_without_prefill_ = 0;
 

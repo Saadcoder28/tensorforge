@@ -23,6 +23,7 @@ add_executable(tensorforge_tests
   llama_test.cpp
   model_reference_test.cpp
   planner_test.cpp
+  prefix_cache_test.cpp
   safetensors_test.cpp
   sampler_test.cpp
   simulator_test.cpp
