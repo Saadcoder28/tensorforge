@@ -2,10 +2,11 @@
 
 #include <algorithm>
 #include <atomic>
-#include <barrier>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -41,18 +42,45 @@ namespace emulation {
 
 inline constexpr int kLanes = 32;
 
+// Unlike std::barrier, this always sleeps while it waits. There are many more threads than cores
+// here, and the polling in some standard libraries then makes a test take minutes.
+class Barrier {
+ public:
+  explicit Barrier(int threads) : threads_(threads), missing_(threads) {}
+
+  void arrive_and_wait() {
+    std::unique_lock lock(mutex_);
+    const unsigned phase = phase_;
+    if (--missing_ == 0) {
+      missing_ = threads_;
+      ++phase_;
+      lock.unlock();
+      next_phase_.notify_all();
+      return;
+    }
+    next_phase_.wait(lock, [&] { return phase_ != phase; });
+  }
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable next_phase_;
+  const int threads_;
+  int missing_;
+  unsigned phase_ = 0;
+};
+
 struct Warp {
-  std::barrier<> barrier{kLanes};
+  Barrier barrier{kLanes};
   float values[kLanes] = {};
 };
-inline thread_local std::barrier<>* block_barrier = nullptr;
+inline thread_local Barrier* block_barrier = nullptr;
 inline thread_local Warp* warp = nullptr;
 inline std::atomic<int> misaligned_loads = 0;
 
 // Calls `kernel` once per thread of each block. `threads` must be a multiple of the warp size.
 template <typename Kernel>
 void launch(Index grid, int threads, const Kernel& kernel) {
-  std::barrier<> barrier(threads);
+  Barrier barrier(threads);
   std::vector<std::unique_ptr<Warp>> warps;
   for (int i = 0; i < threads; i += kLanes) warps.push_back(std::make_unique<Warp>());
   std::vector<std::thread> workers;
