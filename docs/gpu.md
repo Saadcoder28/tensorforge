@@ -4,7 +4,7 @@
 
 | Claim | Evidence |
 |---|---|
-| The kernels compile for `sm_86` (A10, A10G) and `sm_89` (RTX 6000 Ada, L40S, RTX 4090) | nvcc 12.9, in CI |
+| The kernels compile for `sm_86` (A10, A10G) and `sm_89` (RTX 6000 Ada, L40S, RTX 4090) | nvcc 12.9, in CI. `sm_89` also with nvcc 13.0 |
 | The kernel source computes the right results | Run on the CPU in an emulation, against the CPU backend and Transformers |
 | The compiled kernels compute the right results on a GPU | **None** |
 | Allocation, copies, streams, pinned memory and the cuBLAS call work | **None** |
@@ -94,7 +94,7 @@ For a GPU generation other than Ampere, add `-DCMAKE_CUDA_ARCHITECTURES=89` or s
 ## First session on a GPU
 
 `tools/gpu_session.sh` does everything that needs the GPU in one run. On a fresh Ubuntu 24.04 machine
-with an NVIDIA driver and CUDA 12.9 or a later 12.x:
+with an NVIDIA driver and CUDA 12.9 or 13:
 
 ```bash
 sudo apt-get update && sudo apt-get install -y git curl cmake ninja-build g++ libgtest-dev tmux
