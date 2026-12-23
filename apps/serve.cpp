@@ -26,6 +26,8 @@ constexpr const char* kUsage = R"(Usage: tensorforge-serve --model DIR [options]
   --max-queued N      Waiting requests, after which new ones get status 503. Default 256
   --token-budget N    Rows per iteration. Default 256
   --no-prefix-cache   Do not reuse the work of earlier prompts
+  --weights FORMAT    compact (default) keeps BF16 matrices as they are, f32 widens them,
+                      int8 and int4 quantize them while loading
   --device NAME       cpu (default) or cuda
   --threads N         For the cpu device. Default 0 (one per hardware thread)
 
@@ -44,6 +46,7 @@ int run(int argc, char** argv) {
   constexpr std::int64_t kLargest = 1 << 30;
   std::string directory;
   std::string device = "cpu";
+  WeightFormat weights = WeightFormat::kCompact;
   std::int64_t threads = 0;
   std::int64_t cache_tokens = 16384;
   server::ServerOptions options;
@@ -78,6 +81,8 @@ int run(int argc, char** argv) {
       options.engine.policy.token_budget = parse(option, value, kLargest);
     } else if (option == "--device") {
       device = value;
+    } else if (option == "--weights") {
+      weights = parse_weight_format(value);
     } else if (option == "--threads") {
       threads = parse(option, value, 1024);
     } else {
@@ -102,7 +107,7 @@ int run(int argc, char** argv) {
   options.engine.cache_blocks = cache_tokens / options.engine.block_tokens;
   const auto backend = make_backend(device, static_cast<int>(threads));
   const Tokenizer tokenizer(path / "tokenizer.json");
-  const LlamaModel model = LlamaModel::load(path, *backend);
+  const LlamaModel model = LlamaModel::load(path, *backend, weights);
   // A fixed token budget never consults the predictions, so their values do not matter here.
   const sched::LatencyTable latency({std::string(backend->variants(Op::kLinear).front())}, {1, 2},
                                     {0, 1}, [](std::size_t, const sched::Load&) { return 1.0; });

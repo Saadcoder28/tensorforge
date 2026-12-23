@@ -37,6 +37,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
   cancellation when a client disconnects, load limits and Prometheus metrics.
 - BF16 matrices are used as they are on the CPU, with half the memory and bit-identical results.
   `--weights f32` widens them when loading instead.
+- INT8 and INT4 weights on the CPU, quantized while loading, and `tensorforge-perplexity` to measure what
+  they cost.
 
 ### Changed
 

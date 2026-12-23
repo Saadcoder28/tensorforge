@@ -4,6 +4,7 @@
 #include <span>
 
 #include "tensorforge/attention_batch.h"
+#include "tensorforge/quantize.h"
 #include "tensorforge/thread_pool.h"
 
 // CPU kernels on raw row-major float arrays. They know nothing about tensors or models, which keeps
@@ -30,6 +31,15 @@ void linear_tiled(const float* x, const float* w, float* out, std::int64_t rows,
                   std::int64_t in_dim, std::int64_t out_dim, ThreadPool& pool);
 void linear_tiled(const float* x, const std::uint16_t* w, float* out, std::int64_t rows,
                   std::int64_t in_dim, std::int64_t out_dim, ThreadPool& pool);
+
+// out[rows, w.rows] = x[rows, w.columns] * transpose(w). Weights are turned into F32 in registers,
+// so this gives exactly the result of linear_tiled on dequantize(w), for any number of rows.
+void linear_quantized(const float* x, const QuantizedMatrix& w, float* out, std::int64_t rows,
+                      ThreadPool& pool);
+
+// Writes rows [first, first + count) of the matrix as F32.
+void dequantize_rows(const QuantizedMatrix& matrix, std::int64_t first, std::int64_t count,
+                     float* out);
 
 float dot(const float* a, const float* b, std::int64_t n);
 

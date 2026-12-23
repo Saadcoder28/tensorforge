@@ -52,6 +52,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | Iteration planner and workload simulator | Tested | Drives the engine with a fixed token budget by default. Policies compared on invented latency profiles only. |
 | CUDA backend | Experimental | Every operation of the model, with five matrix kernels and cuBLAS. Compiled, and checked by running the kernel source on the CPU. **Never run on a GPU, so execution, correctness and speed there are unverified.** See [docs/gpu.md](docs/gpu.md) |
 | Kernel profiler | Tested on the CPU | Times every matrix and attention kernel on a model's shapes and feeds the simulator |
+| INT8 and INT4 weights | Tested on the CPU | Groups of 32 weights share a scale. INT4 costs a small model much accuracy, see [Performance](#performance). No CUDA kernels yet |
 | GPU session script | Rehearsed without a GPU | Build, correctness, timings and hardware counters in one run |
 | Triton kernels | Planned | |
 | Joint batch and kernel selection | Research | Simulated only, no hardware results. See [Research direction](#research-direction) |
@@ -148,7 +149,7 @@ OpenAI's client libraries work too, with `http://127.0.0.1:8080/v1` as the base 
 | `--device NAME` | cpu | `cpu`, or `cuda` in a build with the CUDA backend, which is unverified |
 | `--threads N` | 0 | CPU thread count. 0 uses every hardware thread. |
 | `--ignore-eos` | off | Continue after an end-of-sequence token |
-| `--weights` | `compact` | `f32` widens BF16 weights when loading instead of when they are used |
+| `--weights` | `compact` | `compact` keeps BF16 matrices. `f32` widens them, `int8` and `int4` quantize them while loading. |
 | `--profile` | off | Print the time spent in each operation |
 | `--help` | | Print usage |
 
@@ -262,7 +263,7 @@ meet these conditions:
 | Architecture | `model_type: llama` with SiLU, and no attention or MLP biases |
 | Attention | Multi-head, grouped-query or multi-query |
 | Position encoding | RoPE without scaling |
-| Weights | One `model.safetensors` file in F32, F16 or BF16. BF16 matrices stay as they are on the CPU. Everything else is widened to F32 when loaded |
+| Weights | One `model.safetensors` file in F32, F16 or BF16. BF16 matrices stay as they are on the CPU. Everything else is widened to F32 when loaded. INT8 and INT4 are made from any of them while loading |
 | Tokenizer | Byte-level BPE with the GPT-2 split pattern, optionally splitting digits |
 
 A config or tokenizer that needs an unimplemented feature is rejected with an error, because ignoring
@@ -319,7 +320,7 @@ The main design choices are:
 | `src/cuda/` | CUDA backend and kernels |
 | `src/sched/` | Latency models, kernel profiler, iteration planner and simulator |
 | `src/server/` | HTTP parsing, the OpenAI-compatible API and the server |
-| `apps/` | `tensorforge-generate`, `-serve`, `-load`, `-bench`, `-profile` and `-simulate` |
+| `apps/` | `tensorforge-generate`, `-serve`, `-load`, `-bench`, `-perplexity`, `-profile` and `-simulate` |
 | `python/` | Python package |
 | `tests/` | GoogleTest suite and committed reference data |
 | `tools/` | Model download and reference data generators |
@@ -439,6 +440,26 @@ results:
 Same machine, model and prompt as the first table, median of five alternating runs on 2026-12-22. The
 shared machine was slower than on the day before, so compare only within this table. To reproduce, add
 `--weights f32` or `--weights compact` to the first command.
+
+Quantized weights are smaller still, at the price of accuracy:
+
+| Weights | Memory | Perplexity | Decode, 1 thread | Decode, 4 threads |
+|---|---:|---:|---:|---:|
+| BF16 | 269 MB | 22.48 | 30.6 tokens/s | 38.3 tokens/s |
+| INT8 | 143 MB | 22.54 | 37.2 tokens/s | 40.8 tokens/s |
+| INT4 | 90 MB | 28.27 | 40.0 tokens/s | 46.3 tokens/s |
+
+Perplexity measures how well the model predicts a text, and lower is better. INT8 is nearly free. INT4
+makes this model clearly worse, and small models are known to suffer more from it than large ones, so
+measure before using it. Perplexity is over the first 20,480 tokens of the WikiText-2 test set in
+windows of 512. Speed is the median of three runs with the same prompt as above, on 2026-12-22. To
+reproduce, get `wiki.test.raw` from
+[wikitext-2-raw-v1.zip](https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip):
+
+```bash
+build/release/tensorforge-perplexity --model models/SmolLM2-135M-Instruct --file wiki.test.raw \
+  --max-tokens 20480
+```
 
 Decoding reads every weight for every token: 540 MB in F32, 270 MB in BF16. That makes the speed of
 memory its main limit. Prefill reuses each weight across the whole prompt, which is why it is faster per

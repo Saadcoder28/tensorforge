@@ -5,44 +5,79 @@
 #include <utility>
 
 #include "tensorforge/cpu/kernels.h"
+#include "tensorforge/quantize.h"
 #include "tensorforge/safetensors.h"
+#include "tensorforge/thread_pool.h"
 
 namespace tensorforge {
+
+WeightFormat parse_weight_format(std::string_view name) {
+  if (name == "compact") return WeightFormat::kCompact;
+  if (name == "f32") return WeightFormat::kF32;
+  if (name == "int8") return WeightFormat::kInt8;
+  if (name == "int4") return WeightFormat::kInt4;
+  throw Error("unknown weight format " + std::string(name) +
+              ", expected compact, f32, int8 or int4");
+}
 
 LlamaModel LlamaModel::load(const std::filesystem::path& directory, Backend& backend,
                             WeightFormat format) {
   LlamaModel model(ModelConfig::from_file(directory / "config.json"), backend);
   const ModelConfig& c = model.config_;
   const SafetensorsFile file(directory / "model.safetensors");
-  const auto load = [&](const std::string& name, const Shape& shape) {
+  const auto check_shape = [&](const std::string& name, const Shape& shape) {
     check(file.entry(name).shape == shape, "checkpoint: " + name + " has shape " +
                                                to_string(file.entry(name).shape) + ", expected " +
                                                to_string(shape));
+  };
+  const auto load_vector = [&](const std::string& name) {
+    check_shape(name, {c.hidden_size});
+    const Tensor tensor = backend.upload(file.load_f32(name));
+    model.weight_bytes_ += static_cast<std::int64_t>(tensor.bytes());
+    return tensor;
+  };
+  const bool quantized = format == WeightFormat::kInt8 || format == WeightFormat::kInt4;
+  check(!quantized || backend.supports_quantized_weights(),
+        "this backend has no kernels for quantized weights");
+  ThreadPool pool(quantized ? 0 : 1);
+  const auto load = [&](const std::string& name, const Shape& shape,
+                        QuantBits bits = QuantBits::k4) -> Matrix {
+    check_shape(name, shape);
+    if (quantized) {
+      if (format == WeightFormat::kInt8) bits = QuantBits::k8;
+      const QuantizedMatrix matrix = backend.upload(quantize(file.load_f32(name), bits, pool));
+      model.weight_bytes_ += static_cast<std::int64_t>(matrix.bytes());
+      return matrix;
+    }
     const bool keep = format == WeightFormat::kCompact && backend.supports_bf16_weights() &&
-                      file.entry(name).dtype == DType::kBF16 && shape.size() == 2;
-    return backend.upload(keep ? file.load(name) : file.load_f32(name));
+                      file.entry(name).dtype == DType::kBF16;
+    const Tensor tensor = backend.upload(keep ? file.load(name) : file.load_f32(name));
+    model.weight_bytes_ += static_cast<std::int64_t>(tensor.bytes());
+    return tensor;
   };
 
   const std::int64_t query_size = c.heads * c.head_dim;
   const std::int64_t kv_size = c.kv_heads * c.head_dim;
-  model.embedding_ = load("model.embed_tokens.weight", {c.vocab_size, c.hidden_size});
+  model.embedding_ =
+      load("model.embed_tokens.weight", {c.vocab_size, c.hidden_size}, QuantBits::k8);
   for (std::int64_t i = 0; i < c.layers; ++i) {
     const std::string prefix = "model.layers." + std::to_string(i) + ".";
     Layer layer;
-    layer.attention_norm = load(prefix + "input_layernorm.weight", {c.hidden_size});
+    layer.attention_norm = load_vector(prefix + "input_layernorm.weight");
     layer.query = load(prefix + "self_attn.q_proj.weight", {query_size, c.hidden_size});
     layer.key = load(prefix + "self_attn.k_proj.weight", {kv_size, c.hidden_size});
     layer.value = load(prefix + "self_attn.v_proj.weight", {kv_size, c.hidden_size});
     layer.attention_output = load(prefix + "self_attn.o_proj.weight", {c.hidden_size, query_size});
-    layer.mlp_norm = load(prefix + "post_attention_layernorm.weight", {c.hidden_size});
+    layer.mlp_norm = load_vector(prefix + "post_attention_layernorm.weight");
     layer.gate = load(prefix + "mlp.gate_proj.weight", {c.intermediate_size, c.hidden_size});
     layer.up = load(prefix + "mlp.up_proj.weight", {c.intermediate_size, c.hidden_size});
     layer.down = load(prefix + "mlp.down_proj.weight", {c.hidden_size, c.intermediate_size});
     model.layers_.push_back(std::move(layer));
   }
-  model.final_norm_ = load("model.norm.weight", {c.hidden_size});
-  model.output_ =
-      c.tied_embeddings ? model.embedding_ : load("lm_head.weight", {c.vocab_size, c.hidden_size});
+  model.final_norm_ = load_vector("model.norm.weight");
+  model.output_ = c.tied_embeddings
+                      ? model.embedding_
+                      : load("lm_head.weight", {c.vocab_size, c.hidden_size}, QuantBits::k8);
 
   // The tables are computed once on the host, so that every device rotates by identical angles.
   const Shape table_shape = {c.max_positions, c.head_dim / 2};
@@ -119,29 +154,33 @@ Tensor LlamaModel::forward(std::span<const SequenceInput> batch) const {
   const Shape flat_query = {rows, c.heads * c.head_dim};
   const Shape flat_kv = {rows, c.kv_heads * c.head_dim};
 
-  device.gather_rows(embedding_, tokens, hidden);
+  const auto linear = [&device](const Tensor& x, const Matrix& weight, const Tensor& out) {
+    std::visit([&](const auto& matrix) { device.linear(x, matrix, out); }, weight);
+  };
+
+  std::visit([&](const auto& table) { device.gather_rows(table, tokens, hidden); }, embedding_);
   for (std::int64_t i = 0; i < c.layers; ++i) {
     const Layer& layer = layers_[static_cast<std::size_t>(i)];
 
     // hidden += attention(norm(hidden))
     device.rms_norm(hidden, layer.attention_norm, c.rms_norm_eps, normed);
-    device.linear(normed, layer.query, query.reshape(flat_query));
-    device.linear(normed, layer.key, key.reshape(flat_kv));
-    device.linear(normed, layer.value, value.reshape(flat_kv));
+    linear(normed, layer.query, query.reshape(flat_query));
+    linear(normed, layer.key, key.reshape(flat_kv));
+    linear(normed, layer.value, value.reshape(flat_kv));
     device.apply_rope(query, rope_cos_, rope_sin_, positions);
     device.apply_rope(key, rope_cos_, rope_sin_, positions);
     device.scatter_rows(key, cache_rows, pool.keys(i));
     device.scatter_rows(value, cache_rows, pool.values(i));
     device.attention(query, pool.keys(i), pool.values(i), attention_batch, attended);
-    device.linear(attended.reshape(flat_query), layer.attention_output, update);
+    linear(attended.reshape(flat_query), layer.attention_output, update);
     device.add(hidden, update);
 
     // hidden += down(silu(gate(norm(hidden))) * up(norm(hidden)))
     device.rms_norm(hidden, layer.mlp_norm, c.rms_norm_eps, normed);
-    device.linear(normed, layer.gate, gate);
-    device.linear(normed, layer.up, up);
+    linear(normed, layer.gate, gate);
+    linear(normed, layer.up, up);
     device.gated_silu(gate, up, gate);
-    device.linear(gate, layer.down, update);
+    linear(gate, layer.down, update);
     device.add(hidden, update);
   }
 
@@ -151,7 +190,7 @@ Tensor LlamaModel::forward(std::span<const SequenceInput> batch) const {
   device.gather_rows(hidden, logit_rows, selected);
   device.rms_norm(selected, final_norm_, c.rms_norm_eps, selected);
   const Tensor result = scratch({outputs, c.vocab_size});
-  device.linear(selected, output_, result);
+  linear(selected, output_, result);
   for (const SequenceInput& input : batch) {
     input.cache->advance(static_cast<std::int64_t>(input.tokens.size()));
   }

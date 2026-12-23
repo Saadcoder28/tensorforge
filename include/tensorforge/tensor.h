@@ -14,7 +14,7 @@
 
 namespace tensorforge {
 
-enum class DType : std::uint8_t { kF32, kF16, kBF16, kI32 };
+enum class DType : std::uint8_t { kF32, kF16, kBF16, kI32, kU8 };
 enum class DeviceType : std::uint8_t { kCpu, kCuda };
 
 std::size_t dtype_size(DType dtype);
@@ -72,15 +72,16 @@ class Tensor {
   // The same elements in the same order under another shape. No data is copied.
   Tensor reshape(Shape shape) const;
 
-  // Elements of a CPU tensor: float, std::int32_t, or std::uint16_t for the bits of BF16. Throws if
-  // the tensor is on another device or has another type.
+  // Elements of a CPU tensor: float, std::int32_t, std::uint8_t, or std::uint16_t for the bits of
+  // BF16. Throws if the tensor is on another device or has another type.
   template <typename T>
   std::span<T> host() const {
     using Value = std::remove_const_t<T>;
     static_assert(std::is_same_v<Value, float> || std::is_same_v<Value, std::int32_t> ||
-                  std::is_same_v<Value, std::uint16_t>);
+                  std::is_same_v<Value, std::uint8_t> || std::is_same_v<Value, std::uint16_t>);
     constexpr DType expected = std::is_same_v<Value, float>          ? DType::kF32
                                : std::is_same_v<Value, std::int32_t> ? DType::kI32
+                               : std::is_same_v<Value, std::uint8_t> ? DType::kU8
                                                                      : DType::kBF16;
     check(device() == DeviceType::kCpu, "Tensor::host: tensor is not in host memory");
     check(dtype_ == expected, "Tensor::host: element type mismatch");

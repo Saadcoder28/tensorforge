@@ -34,8 +34,10 @@ add_library(tensorforge
   src/chat.cpp
   src/cpu/cpu_backend.cpp
   src/cpu/linear.cpp
+  src/cpu/quantized_linear.cpp
   src/cpu/transformer_ops.cpp
   src/engine.cpp
+  src/evaluate.cpp
   src/generator.cpp
   src/json.cpp
   src/kv_cache.cpp
@@ -43,6 +45,7 @@ add_library(tensorforge
   src/make_backend.cpp
   src/model_config.cpp
   src/prefix_cache.cpp
+  src/quantize.cpp
   src/safetensors.cpp
   src/sampler.cpp
   src/sched/latency_model.cpp
@@ -63,8 +66,8 @@ add_library(tensorforge
 target_include_directories(tensorforge PUBLIC include PRIVATE src)
 target_link_libraries(tensorforge PUBLIC Threads::Threads)
 tensorforge_set_flags(tensorforge)
-# The vector helpers in this file are internal to it, so how they cross an ABI boundary is moot.
-set_source_files_properties(src/cpu/linear.cpp PROPERTIES COMPILE_OPTIONS -Wno-psabi)
+# The vector helpers in these files are internal to them, so how they cross an ABI boundary is moot.
+set_source_files_properties(src/cpu/linear.cpp src/cpu/quantized_linear.cpp PROPERTIES COMPILE_OPTIONS -Wno-psabi)
 
 if(TENSORFORGE_CUDA)
   target_sources(tensorforge PRIVATE src/cuda/attention_layout.cpp src/cuda/cuda_backend.cpp
@@ -73,7 +76,7 @@ if(TENSORFORGE_CUDA)
   target_link_libraries(tensorforge PRIVATE CUDA::cudart_static CUDA::cublas)
 endif()
 
-foreach(app bench generate load profile serve simulate)
+foreach(app bench generate load perplexity profile serve simulate)
   add_executable(tensorforge-${app} apps/${app}.cpp)
   target_link_libraries(tensorforge-${app} PRIVATE tensorforge)
   tensorforge_set_flags(tensorforge-${app})

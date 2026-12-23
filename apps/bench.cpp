@@ -26,7 +26,8 @@ constexpr const char* kUsage = R"(Usage: tensorforge-bench --model DIR [options]
   --max-concurrency N Doubles from 1 up to this. Default 16
   --token-budget N    Rows per iteration. Default 256
   --device NAME       cpu (default) or cuda
-  --weights FORMAT    compact (default) keeps BF16 matrices as they are, f32 widens them
+  --weights FORMAT    compact (default) keeps BF16 matrices as they are, f32 widens them,
+                      int8 and int4 quantize them while loading
   --threads N         For the cpu device. Default 0 (one per hardware thread)
 
 All requests of a run arrive at once. With --shared-tokens, one more request with only the shared
@@ -74,8 +75,7 @@ int run(int argc, char** argv) {
     } else if (option == "--device") {
       device = value;
     } else if (option == "--weights") {
-      check(value == "compact" || value == "f32", "--weights must be compact or f32");
-      format = value == "f32" ? WeightFormat::kF32 : WeightFormat::kCompact;
+      format = parse_weight_format(value);
     } else if (option == "--threads") {
       threads = parse(option, value);
     } else {

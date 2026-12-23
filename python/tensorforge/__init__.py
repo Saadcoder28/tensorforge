@@ -31,6 +31,9 @@ def _options(
 class LLM:
     """A model with its tokenizer and engine.
 
+    ``weights`` is ``compact``, ``f32``, ``int8`` or ``int4``. The last two quantize the matrices
+    while loading, which saves memory and costs some accuracy.
+
     Methods may be called from several threads. Their requests then share batches.
 
     Keyword arguments of the generating methods: ``max_tokens`` (128), ``temperature`` (0, which
@@ -47,8 +50,9 @@ class LLM:
         cache_tokens: int = 16384,
         max_running: int = 32,
         prefix_cache: bool = True,
+        weights: str = "compact",
     ) -> None:
-        self._llm = _LLM(path, device, threads, cache_tokens, max_running, prefix_cache)
+        self._llm = _LLM(path, device, threads, cache_tokens, max_running, prefix_cache, weights)
 
     def encode(self, text: str) -> list[int]:
         """Returns the token ids of a text. Names of control tokens in it stay plain text."""

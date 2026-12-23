@@ -151,6 +151,10 @@ TEST_F(EmulatedBackendTest, Attention) { testing_support::check_attention(backen
 TEST_F(EmulatedBackendTest, AttentionAfterNan) {
   testing_support::check_attention_after_nan(backend_);
 }
+TEST_F(EmulatedBackendTest, RefusesQuantizedWeights) {
+  const std::filesystem::path model = std::filesystem::path(TENSORFORGE_FIXTURE_DIR) / "tiny_llama";
+  EXPECT_THROW(LlamaModel::load(model, backend_, WeightFormat::kInt8), Error);
+}
 TEST_F(EmulatedBackendTest, TinyLlama) { testing_support::check_tiny_llama(backend_); }
 
 TEST(AttentionLayoutTest, ListsRowsAndThenBlocks) {
