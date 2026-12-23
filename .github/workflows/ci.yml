@@ -54,6 +54,28 @@ jobs:
       - run: ctest --preset cuda
       - run: tools/gpu_session.sh --rehearse
 
+  triton:
+    name: Triton kernels
+    runs-on: ubuntu-24.04  # Has no GPU: the kernels are interpreted, and compiled without running.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # The build of PyTorch without CUDA is a tenth of the size.
+      - run: >
+          python -m pip install -r triton_kernels/requirements.txt
+          --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pytest
+        working-directory: triton_kernels
+        env: { TRITON_INTERPRET: "1" }
+      - run: python benchmark.py ../tests/fixtures/tiny_llama --rehearse
+        working-directory: triton_kernels
+        env: { TRITON_INTERPRET: "1" }
+      - run: python compile_kernels.py 89
+        working-directory: triton_kernels
+
   python:
     name: Python on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
