@@ -46,7 +46,7 @@ Transformers and will be the reference that the CUDA kernels are tested against.
 | HTTP server | Tested | OpenAI-compatible completions and chats, streaming, cancellation on disconnect, load limits, Prometheus metrics |
 | Python bindings | Tested | Batched generation, streaming and chats. Requests of several threads share batches. |
 | Load generator | Tested | Poisson arrivals, latency percentiles and goodput, as in the simulator |
-| Checkpoint loading | Tested | Memory-mapped safetensors in F32, F16 and BF16 |
+| Checkpoint loading | Tested | Memory-mapped safetensors in F32, F16 and BF16. The CPU backend computes with BF16 weights directly |
 | Tokenizer | Tested | Byte-level BPE read from a Hugging Face `tokenizer.json` |
 | Instrumentation | Tested | Run-time kernel selection and a timing event for every kernel call |
 | Iteration planner and workload simulator | Tested | Drives the engine with a fixed token budget by default. Policies compared on invented latency profiles only. |
@@ -148,6 +148,7 @@ OpenAI's client libraries work too, with `http://127.0.0.1:8080/v1` as the base 
 | `--device NAME` | cpu | `cpu`, or `cuda` in a build with the CUDA backend, which is unverified |
 | `--threads N` | 0 | CPU thread count. 0 uses every hardware thread. |
 | `--ignore-eos` | off | Continue after an end-of-sequence token |
+| `--weights` | `compact` | `f32` widens BF16 weights when loading instead of when they are used |
 | `--profile` | off | Print the time spent in each operation |
 | `--help` | | Print usage |
 
@@ -261,7 +262,7 @@ meet these conditions:
 | Architecture | `model_type: llama` with SiLU, and no attention or MLP biases |
 | Attention | Multi-head, grouped-query or multi-query |
 | Position encoding | RoPE without scaling |
-| Weights | One `model.safetensors` file in F32, F16 or BF16, widened to F32 when loaded |
+| Weights | One `model.safetensors` file in F32, F16 or BF16. BF16 matrices stay as they are on the CPU. Everything else is widened to F32 when loaded |
 | Tokenizer | Byte-level BPE with the GPT-2 split pattern, optionally splitting digits |
 
 A config or tokenizer that needs an unimplemented feature is rejected with an error, because ignoring
@@ -425,9 +426,23 @@ reproduce, start `tensorforge-serve` with its defaults and run this with `--seed
 build/release/tensorforge-load --requests 40 --rates 0.5,1,2,4 --itl-target 0.1 --last-token-id 49151
 ```
 
-Decoding reads all 540 MB of F32 weights for every token, so memory bandwidth limits it. Prefill
-reuses each weight across the whole prompt, which is why it is faster per token and gains more from
-extra threads. [LEARNING_NOTES.md](LEARNING_NOTES.md) works through the arithmetic.
+The tables above were measured with weights widened to F32. By default the CPU backend now keeps BF16
+matrices as they are and widens them in registers, which needs half the memory and gives bit-identical
+results:
+
+| Threads | Decode, F32 weights | Decode, BF16 weights | Time to first token, F32 / BF16 |
+|---:|---:|---:|---:|
+| 1 | 18.4 tokens/s | 25.9 tokens/s | 4,379 / 4,045 ms |
+| 2 | 28.6 tokens/s | 40.7 tokens/s | 2,247 / 2,148 ms |
+| 4 | 33.0 tokens/s | 42.9 tokens/s | 1,357 / 1,382 ms |
+
+Same machine, model and prompt as the first table, median of five alternating runs on 2026-12-22. The
+shared machine was slower than on the day before, so compare only within this table. To reproduce, add
+`--weights f32` or `--weights compact` to the first command.
+
+Decoding reads every weight for every token: 540 MB in F32, 270 MB in BF16. That makes the speed of
+memory its main limit. Prefill reuses each weight across the whole prompt, which is why it is faster per
+token and gains more from extra threads. [LEARNING_NOTES.md](LEARNING_NOTES.md) works through the arithmetic.
 
 ## Research direction
 

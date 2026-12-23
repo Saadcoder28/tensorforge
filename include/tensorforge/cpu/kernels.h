@@ -16,13 +16,19 @@ void matmul_reference(const float* a, const float* b, float* c, std::int64_t m, 
                       std::int64_t n);
 
 // out[rows, out_dim] = x[rows, in_dim] * transpose(w[out_dim, in_dim]). Checkpoints store linear
-// layers this way round, so each output is a dot product of two contiguous rows.
+// layers this way round, so each output is a dot product of two contiguous rows. Weights are F32,
+// or BF16 as std::uint16_t. The arithmetic is F32 in both cases, so BF16 weights give exactly the
+// result of the same weights widened beforehand.
 void linear_reference(const float* x, const float* w, float* out, std::int64_t rows,
+                      std::int64_t in_dim, std::int64_t out_dim);
+void linear_reference(const float* x, const std::uint16_t* w, float* out, std::int64_t rows,
                       std::int64_t in_dim, std::int64_t out_dim);
 
 // The same product, tiled so that a block of weight rows stays in cache while every input row uses
 // it, with vectorizable inner loops and threads.
 void linear_tiled(const float* x, const float* w, float* out, std::int64_t rows,
+                  std::int64_t in_dim, std::int64_t out_dim, ThreadPool& pool);
+void linear_tiled(const float* x, const std::uint16_t* w, float* out, std::int64_t rows,
                   std::int64_t in_dim, std::int64_t out_dim, ThreadPool& pool);
 
 float dot(const float* a, const float* b, std::int64_t n);

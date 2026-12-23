@@ -33,6 +33,7 @@ constexpr const char* kUsage = R"(Usage: tensorforge-generate --model DIR --prom
   --prefill-chunk N     Prompt tokens per forward pass. Default 0 (all at once)
   --device NAME         cpu (default) or cuda
   --threads N           For the cpu device. Default 0 (one per hardware thread)
+  --weights FORMAT      compact (default) keeps BF16 matrices as they are, f32 widens them
   --ignore-eos          Keep going after an end-of-sequence token
   --profile             Print the time spent in each operation
 )";
@@ -45,6 +46,7 @@ struct Arguments {
   bool profile = false;
   bool help = false;
   std::string device = "cpu";
+  WeightFormat weights = WeightFormat::kCompact;
   int threads = 0;
   GenerationOptions generation;
 };
@@ -101,6 +103,10 @@ Arguments parse_arguments(int argc, char** argv) {
       arguments.device = value();
     } else if (option == "--threads") {
       arguments.threads = parse_integer<int>(option, value());
+    } else if (option == "--weights") {
+      const std::string name = value();
+      check(name == "compact" || name == "f32", "--weights must be compact or f32");
+      arguments.weights = name == "f32" ? WeightFormat::kF32 : WeightFormat::kCompact;
     } else if (option == "--ignore-eos") {
       arguments.generation.ignore_eos = true;
     } else if (option == "--profile") {
@@ -138,7 +144,7 @@ int run(int argc, char** argv) {
   Backend& backend = *owned_backend;
   const std::filesystem::path directory = arguments.model;
   const Tokenizer tokenizer(directory / "tokenizer.json");
-  const LlamaModel model = LlamaModel::load(directory, backend);
+  const LlamaModel model = LlamaModel::load(directory, backend, arguments.weights);
   const std::vector<TokenId> prompt = build_prompt(tokenizer, arguments);
 
   std::map<Op, double> seconds;

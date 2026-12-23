@@ -116,8 +116,13 @@ Two details in the code:
 A safetensors file is a length, a JSON header and raw data. We memory-map it, so pages load on first
 use, and validate every offset, because a header is untrusted input.
 
-BF16 is the top half of a float32: same range, 8 bits of precision. Widening is a shift. FP16 has more
-precision and far less range (largest value 65,504), and its subnormals need care.
+BF16 is the top half of a float32: same range, 8 bits of precision. Widening is a shift, and exact.
+So the CPU kernels can read BF16 weights and compute in float32 with the same result to the last
+bit, while half as many bytes come from memory. Two details decided whether that was faster. The
+rows of this model are short, so the hardware prefetcher keeps starting over, and asking for the row
+ahead helps. And a prompt uses each weight many times, so a block of them is widened once and
+reused. FP16 has more precision and far less range (largest value 65,504), and its subnormals need
+care.
 
 ## 10. Tokenizer
 
