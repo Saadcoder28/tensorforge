@@ -139,6 +139,22 @@ neighbours in a row share one. A scale takes 16 bits, half a bit per weight.
 - Prompts gain nothing. They reuse each weight, so arithmetic limits them, not memory. A tile is
   dequantized once and then runs through the F32 kernel.
 
+**Speculative decoding.** Decoding one token reads all weights. Decoding five in one pass reads them only
+once, but the later tokens have to be known. So something cheap guesses them, the model runs all guesses
+in one batch, and the guesses that it would not have made itself are thrown away with their cache rows.
+
+- The output cannot change. After each position the usual sampler draws a token from the model's own
+  logits, with the usual random numbers. A guess only counts if it equals that token, and the first
+  wrong one ends the step. The drawn token is then already the right replacement.
+- With a random draw, a guess `g` is accepted with probability `p(g)`. The textbook method of rejection
+  sampling accepts with `min(1, p(g) / q(g))`, where `q` is how the guess was drawn. Our guesses are not
+  random, so `q(g) = 1` and both are the same.
+- Tokens per step are one plus the number of right guesses in a row. If each is right with probability
+  `a`, `k` guesses give `(1 - a^(k+1)) / (1 - a)`. That is why drafts grow after success and shrink
+  after a wrong guess.
+- A draft model pays only if it is much cheaper than its target. Text lookup is free, so it can only
+  lose the small extra cost of wrong rows.
+
 ## 10. Tokenizer
 
 Byte-level BPE starts from bytes and repeatedly joins the adjacent pair learned earliest. Text is

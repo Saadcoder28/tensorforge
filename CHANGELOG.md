@@ -39,6 +39,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
   `--weights f32` widens them when loading instead.
 - INT8 and INT4 weights on the CPU, quantized while loading, and `tensorforge-perplexity` to measure what
   they cost.
+- Speculative decoding for single requests, with guesses from repeated text or from a smaller model.
 
 ### Changed
 

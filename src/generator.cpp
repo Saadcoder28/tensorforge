@@ -5,11 +5,11 @@
 namespace tensorforge {
 namespace {
 
-std::int32_t sample_last_row(const LlamaModel& model, const Tensor& logits, Sampler& sampler) {
-  if (logits.device() == DeviceType::kCpu) return sampler.sample(logits.host<const float>());
+Tensor to_host(const LlamaModel& model, const Tensor& logits) {
+  if (logits.device() == DeviceType::kCpu) return logits;
   const Tensor host = make_host_tensor(DType::kF32, logits.shape());
   model.backend().copy_to_host(logits, host);
-  return sampler.sample(host.host<const float>());
+  return host;
 }
 
 }  // namespace
@@ -52,10 +52,12 @@ void check_request(const ModelConfig& config, const GenerationOptions& options,
   }
   check(options.max_new_tokens > 0, "generate: max_new_tokens must be positive");
   check(options.prefill_chunk >= 0, "generate: prefill_chunk must be zero or more");
+  check(options.max_draft >= 0, "generate: max_draft must be zero or more");
 }
 
 GenerationResult generate(const LlamaModel& model, std::span<const std::int32_t> prompt,
-                          const GenerationOptions& options, const TokenCallback& on_token) {
+                          const GenerationOptions& options, const TokenCallback& on_token,
+                          Drafter* drafter) {
   const ModelConfig& config = model.config();
   check_request(config, options, prompt);
   const auto prompt_size = static_cast<std::int64_t>(prompt.size());
@@ -74,32 +76,70 @@ GenerationResult generate(const LlamaModel& model, std::span<const std::int32_t>
     logits = model.forward(
         prompt.subspan(static_cast<std::size_t>(begin), static_cast<std::size_t>(count)), cache);
   }
-  std::int32_t token = sample_last_row(model, logits, sampler);
+  std::int32_t token = sampler.sample(to_host(model, logits).host<const float>());
   const Clock::time_point first = Clock::now();
 
   GenerationResult result;
   result.time_to_first_token = first - start;
-  while (true) {
-    if (is_stop_token(config, options, token)) {
+  // Takes the next token of the text. Returns false if it ends the request.
+  const auto accept = [&](std::int32_t next) {
+    if (is_stop_token(config, options, next)) {
       result.finish_reason = FinishReason::kStopToken;
-      break;
+      return false;
     }
-    result.tokens.push_back(token);
-    if (on_token && !on_token(token)) {
+    result.tokens.push_back(next);
+    const std::int64_t length = prompt_size + std::ssize(result.tokens);
+    if (on_token && !on_token(next)) {
       result.finish_reason = FinishReason::kCancelled;
-      break;
-    }
-    if (static_cast<std::int64_t>(result.tokens.size()) == options.max_new_tokens) {
+    } else if (std::ssize(result.tokens) == options.max_new_tokens) {
       result.finish_reason = FinishReason::kMaxNewTokens;
-      break;
-    }
-    if (cache.length() == config.max_positions) {
+    } else if (length > config.max_positions) {
       result.finish_reason = FinishReason::kContextFull;
-      break;
+    } else {
+      return true;
     }
-    logits = model.forward({&token, 1}, cache);
-    token = sample_last_row(model, logits, sampler);
+    return false;
+  };
+
+  std::vector<std::int32_t> text(prompt.begin(), prompt.end());  // Only kept for the drafter.
+  std::int64_t draft_length = std::min<std::int64_t>(2, options.max_draft);
+  bool running = accept(token);
+  while (running) {
+    std::vector<std::int32_t> input = {token};
+    if (drafter != nullptr) {
+      text.insert(text.end(), result.tokens.begin() + (std::ssize(text) - prompt_size),
+                  result.tokens.end());
+      // Each step yields one token more than were guessed correctly, and none may be too many. All
+      // but the last token of the request need a cache position, so this also keeps to the cache.
+      const std::int64_t limit = std::min(draft_length, positions - cache.length() - 1);
+      if (limit > 0) {
+        for (std::int32_t guess : drafter->draft(text, limit)) {
+          if (guess < 0 || guess >= config.vocab_size) break;
+          input.push_back(guess);
+        }
+      }
+    }
+    const std::int64_t past = cache.length();
+    const Tensor rows = to_host(model, model.forward(input, cache, Logits::kEveryPosition));
     ++result.decode_steps;
+
+    const auto guesses = static_cast<std::int64_t>(input.size()) - 1;
+    std::int64_t accepted = 0;
+    for (bool guessed = true; running && guessed;) {
+      token = sampler.sample(rows.slice(accepted, 1).host<const float>());
+      guessed = accepted < guesses && token == input[static_cast<std::size_t>(accepted) + 1];
+      if (guessed) ++accepted;
+      ++result.decoded_tokens;
+      running = accept(token);
+    }
+    result.drafted_tokens += guesses;
+    result.accepted_tokens += accepted;
+    if (accepted < guesses) cache.truncate(past + 1 + accepted);
+    // Longer drafts after success, shorter ones after a wrong guess.
+    if (guesses > 0) {
+      draft_length = accepted == guesses ? std::min(options.max_draft, 2 * draft_length)
+                                         : std::min(options.max_draft, accepted + 1);
+    }
   }
   result.decode_time = Clock::now() - first;
   return result;

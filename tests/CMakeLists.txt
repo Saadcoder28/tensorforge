@@ -14,6 +14,7 @@ add_executable(tensorforge_tests
   attention_profile_test.cpp
   backend_test.cpp
   cuda_kernels_test.cpp
+  drafter_test.cpp
   engine_test.cpp
   generator_test.cpp
   json_test.cpp
@@ -58,6 +59,14 @@ add_test(NAME cli_generates
   COMMAND tensorforge-generate --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
           --prompt "Hello" --chat --max-new-tokens 5 --ignore-eos --profile)
 set_tests_properties(cli_generates PROPERTIES PASS_REGULAR_EXPRESSION "generated 5 tokens")
+foreach(guesser "--speculate;lookup" "--draft-model;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama")
+  list(GET guesser 0 name)
+  add_test(NAME cli_speculates${name}
+    COMMAND tensorforge-generate --model ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tiny_llama
+            --prompt "again and again and again" --max-new-tokens 20 --ignore-eos ${guesser})
+  set_tests_properties(cli_speculates${name} PROPERTIES
+    PASS_REGULAR_EXPRESSION "guesses right, [0-9.]+ tokens per step")
+endforeach()
 add_test(NAME cli_rejects_unknown_option COMMAND tensorforge-generate --bogus)
 set_tests_properties(cli_rejects_unknown_option PROPERTIES
   PASS_REGULAR_EXPRESSION "error: unknown option --bogus")
